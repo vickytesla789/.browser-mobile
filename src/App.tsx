@@ -1,16 +1,21 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   Bookmark,
   BookmarkPlus,
   BookOpen,
+  CheckCircle2,
   ChevronDown,
+  Download,
   ExternalLink,
+  Eye,
   EyeOff,
   FolderInput,
   Globe,
   Home,
+  KeyRound,
   Lock,
   Monitor,
   MoreHorizontal,
@@ -35,12 +40,17 @@ import {
   BarPosition,
   DeviceLayoutMode,
   MobileAppState,
+  MobileDownloadItem,
   MobileSiteSettings,
   MobileTab,
+  MobileUpdateStatus,
   SearchEngineId
 } from './types';
 
-const STORAGE_KEY = 'dot_browser_mobile_app_v3';
+const APP_VERSION = '1.0.0';
+const GITHUB_RELEASE_API = 'https://api.github.com/repos/vickytesla789/.browser-mobile/releases/latest';
+
+const STORAGE_KEY = 'dot_browser_mobile_app_v4';
 
 const SEARCH_URLS: Record<SearchEngineId, string> = {
   duckduckgo: 'https://duckduckgo.com/?q=',
@@ -65,7 +75,8 @@ function makeId(prefix: string): string {
 function createStartTab(
   groupId = 'group-personal',
   containerId = 'container-main',
-  isPrivate = false
+  isPrivate = false,
+  defaultZoom = 100
 ): MobileTab {
   return {
     id: makeId('tab'),
@@ -81,13 +92,13 @@ function createStartTab(
     isMuted: false,
     isDesktopSite: false,
     hideDistractions: false,
-    zoomPercent: 100,
+    zoomPercent: defaultZoom,
     updatedAt: Date.now()
   };
 }
 
 function createDefaultState(): MobileAppState {
-  const firstTab = createStartTab('group-personal', 'container-main', false);
+  const firstTab = createStartTab('group-personal', 'container-main', false, 100);
   return {
     tabs: [firstTab],
     groups: [
@@ -95,12 +106,17 @@ function createDefaultState(): MobileAppState {
       { id: 'group-work', name: 'Work', color: '#30d158', isPrivate: false }
     ],
     containers: [
-      { id: 'container-main', name: 'Default', color: '#0a84ff' },
-      { id: 'container-work', name: 'Work', color: '#30d158' },
-      { id: 'container-shop', name: 'Shopping', color: '#ff9f0a' },
-      { id: 'container-bank', name: 'Banking', color: '#ff453a' }
+      { id: 'container-main', name: 'Default', color: '#0a84ff', autoShutMinutes: null },
+      { id: 'container-work', name: 'Work', color: '#30d158', autoShutMinutes: null },
+      { id: 'container-shop', name: 'Shopping', color: '#ff9f0a', autoShutMinutes: 30 },
+      { id: 'container-bank', name: 'Banking', color: '#ff453a', autoShutMinutes: 15 }
     ],
-    profiles: [{ id: 'profile-personal', name: 'Personal', color: '#0a84ff' }],
+    profiles: [
+      { id: 'profile-personal', name: 'Personal', color: '#0a84ff', lockEnabled: false, blockedWebsites: [] }
+    ],
+    passwords: [],
+    autofill: [],
+    downloads: [],
     activeTabId: firstTab.id,
     activeGroupId: 'group-personal',
     activeContainerId: 'container-main',
@@ -134,6 +150,16 @@ function createDefaultState(): MobileAppState {
       spotlightEnabled: true,
       sessionRestore: true,
       hideToolbar: false,
+      autoFillCredentials: true,
+      askToSavePasswords: true,
+      showRevealPasswordButton: true,
+      highVisibilityFocusOutline: false,
+      reduceMotion: false,
+      defaultPageZoom: 100,
+      fontSize: 15,
+      autoCheckUpdates: true,
+      downloadUpdatesOnMetered: false,
+      updateWhenIdle: false,
       activeProfileId: 'profile-personal'
     }
   };
@@ -222,16 +248,91 @@ export const App: React.FC = () => {
   const [tabsOpen, setTabsOpen] = useState(false);
   const [pageMenuOpen, setPageMenuOpen] = useState(false);
   const [websiteSettingsOpen, setWebsiteSettingsOpen] = useState(false);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [tabActionsTargetId, setTabActionsTargetId] = useState<string | null>(null);
   const [spotlightOpen, setSpotlightOpen] = useState(false);
   const [spotlightQuery, setSpotlightQuery] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'layout' | 'privacy' | 'library' | 'profiles' | 'about'>('layout');
+  const [settingsTab, setSettingsTab] = useState<
+    'layout' | 'privacy' | 'library' | 'profiles' | 'passwords' | 'accessibility' | 'about'
+  >('layout');
+
   const [newBookmarkTitle, setNewBookmarkTitle] = useState('');
   const [newBookmarkUrl, setNewBookmarkUrl] = useState('');
   const [newContainerName, setNewContainerName] = useState('');
   const [newProfileName, setNewProfileName] = useState('');
+  const [newProfilePin, setNewProfilePin] = useState('');
+  const [blockedSiteInput, setBlockedSiteInput] = useState('');
+  const [removeProfileTargetId, setRemoveProfileTargetId] = useState<string | null>(null);
+  const [removeProfilePinInput, setRemoveProfilePinInput] = useState('');
+  const [removeProfileErr, setRemoveProfileErr] = useState('');
+
+  const [pwdOrigin, setPwdOrigin] = useState('');
+  const [pwdUser, setPwdUser] = useState('');
+  const [pwdPass, setPwdPass] = useState('');
+  const [revealedPwdIds, setRevealedPwdIds] = useState<Record<string, boolean>>({});
+  const [afKind, setAfKind] = useState<'address' | 'payment'>('address');
+  const [afLabel, setAfLabel] = useState('');
+  const [afDetail, setAfDetail] = useState('');
+
   const [defaultSavedToast, setDefaultSavedToast] = useState(false);
+  const [blockedNotice, setBlockedNotice] = useState('');
+  const [updateStatus, setUpdateStatus] = useState<MobileUpdateStatus>({
+    phase: 'idle',
+    currentVersion: APP_VERSION
+  });
+
+  const checkForUpdates = async () => {
+    setUpdateStatus({ phase: 'checking', currentVersion: APP_VERSION });
+    try {
+      const resp = await fetch(GITHUB_RELEASE_API, {
+        headers: { Accept: 'application/vnd.github+json' }
+      });
+      if (resp.status === 404) {
+        setUpdateStatus({
+          phase: 'up-to-date',
+          currentVersion: APP_VERSION,
+          latestVersion: APP_VERSION,
+          checkedAt: Date.now()
+        });
+        return;
+      }
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const data = (await resp.json()) as {
+        tag_name?: string;
+        html_url?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string }>;
+      };
+      const latest = String(data.tag_name || APP_VERSION).replace(/^v/i, '');
+      const apkAsset = data.assets?.find((a) => a.name?.toLowerCase().endsWith('.apk'));
+      const downloadUrl = apkAsset?.browser_download_url || data.html_url;
+      const isNewer = latest !== APP_VERSION && latest.localeCompare(APP_VERSION, undefined, { numeric: true }) > 0;
+      setUpdateStatus({
+        phase: isNewer ? 'available' : 'up-to-date',
+        currentVersion: APP_VERSION,
+        latestVersion: latest,
+        downloadUrl,
+        checkedAt: Date.now()
+      });
+    } catch (err) {
+      setUpdateStatus({
+        phase: 'error',
+        currentVersion: APP_VERSION,
+        error: err instanceof Error ? err.message : 'Unable to check updates',
+        checkedAt: Date.now()
+      });
+    }
+  };
+
+  useEffect(() => {
+    if (!state.settings.autoCheckUpdates) return;
+    const t = setTimeout(() => {
+      checkForUpdates().catch(() => {});
+    }, 3500);
+    return () => clearTimeout(t);
+  }, []);
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
@@ -246,6 +347,27 @@ export const App: React.FC = () => {
       // Ignore storage quota errors
     }
   }, [state]);
+
+  // Animate active downloads
+  useEffect(() => {
+    const hasActive = state.downloads.some((d) => d.state === 'downloading');
+    if (!hasActive) return;
+    const timer = setInterval(() => {
+      setState((prev) => ({
+        ...prev,
+        downloads: prev.downloads.map((d) => {
+          if (d.state !== 'downloading') return d;
+          const next = Math.min(100, d.progress + 18);
+          return {
+            ...d,
+            progress: next,
+            state: next >= 100 ? 'completed' : 'downloading'
+          };
+        })
+      }));
+    }, 350);
+    return () => clearInterval(timer);
+  }, [state.downloads]);
 
   const containerTabs = useMemo(
     () =>
@@ -281,6 +403,11 @@ export const App: React.FC = () => {
     [state.profiles, state.settings.activeProfileId]
   );
 
+  const activeDownload = useMemo(
+    () => state.downloads.find((d) => d.state === 'downloading') ?? null,
+    [state.downloads]
+  );
+
   useEffect(() => {
     if (!activeTab) return;
     setUrlInput(activeTab.isStartPage ? '' : activeTab.url);
@@ -311,7 +438,8 @@ export const App: React.FC = () => {
       const homeTab = createStartTab(
         activeTab.groupId,
         activeTab.containerId,
-        activeTab.isPrivate
+        activeTab.isPrivate,
+        state.settings.defaultPageZoom
       );
       setState((prev) => ({
         ...prev,
@@ -322,6 +450,15 @@ export const App: React.FC = () => {
     }
 
     const targetHost = hostLabel(resolved);
+    if (
+      !isStart &&
+      activeProfile.blockedWebsites.some((b) => targetHost.includes(b.toLowerCase()))
+    ) {
+      setBlockedNotice(`Blocked by ${activeProfile.name} profile: ${targetHost}`);
+      setTimeout(() => setBlockedNotice(''), 3000);
+      return;
+    }
+
     const siteReduced = state.siteSettings[targetHost]?.reducePrivacyProtections ?? false;
 
     setState((prev) => ({
@@ -401,7 +538,12 @@ export const App: React.FC = () => {
   };
 
   const addTab = (isPrivate = false, initialUrl?: string) => {
-    const tab = createStartTab(state.activeGroupId, state.activeContainerId, isPrivate);
+    const tab = createStartTab(
+      state.activeGroupId,
+      state.activeContainerId,
+      isPrivate,
+      state.settings.defaultPageZoom
+    );
     if (initialUrl) {
       const resolved = resolveInputUrl(
         initialUrl,
@@ -425,14 +567,24 @@ export const App: React.FC = () => {
     setState((prev) => {
       const remaining = prev.tabs.filter((t) => t.id !== tabId);
       if (remaining.length === 0) {
-        const fresh = createStartTab(prev.activeGroupId, prev.activeContainerId, false);
+        const fresh = createStartTab(
+          prev.activeGroupId,
+          prev.activeContainerId,
+          false,
+          prev.settings.defaultPageZoom
+        );
         return { ...prev, tabs: [fresh], activeTabId: fresh.id };
       }
       const sameScope = remaining.filter(
         (t) => t.groupId === prev.activeGroupId && t.containerId === prev.activeContainerId
       );
       if (sameScope.length === 0) {
-        const fresh = createStartTab(prev.activeGroupId, prev.activeContainerId, false);
+        const fresh = createStartTab(
+          prev.activeGroupId,
+          prev.activeContainerId,
+          false,
+          prev.settings.defaultPageZoom
+        );
         return { ...prev, tabs: [...remaining, fresh], activeTabId: fresh.id };
       }
       return {
@@ -452,7 +604,12 @@ export const App: React.FC = () => {
       if (matching.length > 0) {
         return { ...prev, activeContainerId: containerId, activeTabId: matching[0].id };
       }
-      const fresh = createStartTab(prev.activeGroupId, containerId, false);
+      const fresh = createStartTab(
+        prev.activeGroupId,
+        containerId,
+        false,
+        prev.settings.defaultPageZoom
+      );
       return {
         ...prev,
         activeContainerId: containerId,
@@ -460,6 +617,18 @@ export const App: React.FC = () => {
         activeTabId: fresh.id
       };
     });
+  };
+
+  const removeContainer = (containerId: string) => {
+    if (containerId === 'container-main') return;
+    setState((prev) => ({
+      ...prev,
+      containers: prev.containers.filter((c) => c.id !== containerId),
+      activeContainerId: prev.activeContainerId === containerId ? 'container-main' : prev.activeContainerId,
+      tabs: prev.tabs.map((t) =>
+        t.containerId === containerId ? { ...t, containerId: 'container-main' } : t
+      )
+    }));
   };
 
   const moveTabToContainer = (tabId: string, containerId: string) => {
@@ -480,7 +649,12 @@ export const App: React.FC = () => {
       if (matching.length > 0) {
         return { ...prev, activeGroupId: groupId, activeTabId: matching[0].id };
       }
-      const fresh = createStartTab(groupId, prev.activeContainerId, Boolean(grp?.isPrivate));
+      const fresh = createStartTab(
+        groupId,
+        prev.activeContainerId,
+        Boolean(grp?.isPrivate),
+        prev.settings.defaultPageZoom
+      );
       return {
         ...prev,
         activeGroupId: groupId,
@@ -530,6 +704,21 @@ export const App: React.FC = () => {
           ? { ...t, zoomPercent: Math.max(50, Math.min(200, (t.zoomPercent || 100) + delta)) }
           : t
       )
+    }));
+  };
+
+  const startDownload = (filename: string, url: string) => {
+    const item: MobileDownloadItem = {
+      id: makeId('dl'),
+      filename,
+      url,
+      progress: 10,
+      state: 'downloading',
+      createdAt: Date.now()
+    };
+    setState((prev) => ({
+      ...prev,
+      downloads: [item, ...prev.downloads]
     }));
   };
 
@@ -648,6 +837,11 @@ export const App: React.FC = () => {
     ? state.tabs.find((t) => t.id === tabActionsTargetId) ?? null
     : null;
 
+  const dlPercent = activeDownload?.progress ?? 0;
+  const ringRadius = 13;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - dlPercent / 100);
+
   const chromeBar = !state.settings.hideToolbar && (
     <div className={`mob-chrome ${state.settings.barPosition}`}>
       <div className="mob-search-row">
@@ -748,6 +942,38 @@ export const App: React.FC = () => {
         </button>
         <button
           type="button"
+          className="dl-ring-btn"
+          onClick={() => setDownloadsOpen(true)}
+          aria-label="Downloads"
+          title="Downloads"
+        >
+          <svg className="dl-ring-svg" viewBox="0 0 32 32">
+            <circle
+              cx="16"
+              cy="16"
+              r={ringRadius}
+              fill="none"
+              stroke="var(--border-subtle)"
+              strokeWidth="2.2"
+            />
+            {activeDownload && (
+              <circle
+                cx="16"
+                cy="16"
+                r={ringRadius}
+                fill="none"
+                stroke="var(--accent)"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeDasharray={ringCircumference}
+                strokeDashoffset={ringOffset}
+              />
+            )}
+          </svg>
+          <Download size={15} />
+        </button>
+        <button
+          type="button"
           className="mob-icon-btn"
           onClick={() => setTabsOpen(true)}
           aria-label="Tabs"
@@ -768,8 +994,11 @@ export const App: React.FC = () => {
 
   return (
     <div
-      className={`mob-shell ${isTablet ? 'is-tablet' : 'is-phone'}`}
+      className={`mob-shell ${isTablet ? 'is-tablet' : 'is-phone'} ${
+        state.settings.highVisibilityFocusOutline ? 'high-focus' : ''
+      } ${state.settings.reduceMotion || !state.settings.playAllAnimations ? 'reduce-motion' : ''}`}
       data-theme={state.settings.theme}
+      style={{ fontSize: state.settings.fontSize }}
     >
       {isTablet && !state.settings.hideToolbar && (
         <div className="tablet-tab-strip">
@@ -820,6 +1049,21 @@ export const App: React.FC = () => {
       )}
 
       {state.settings.barPosition === 'top' && chromeBar}
+
+      {blockedNotice && (
+        <div
+          style={{
+            padding: '8px 14px',
+            background: 'rgba(255, 69, 58, 0.2)',
+            color: '#ffd1ce',
+            fontSize: 12.5,
+            fontWeight: 600,
+            textAlign: 'center'
+          }}
+        >
+          {blockedNotice}
+        </div>
+      )}
 
       <main className="mob-viewport">
         {activeTab?.isStartPage ? (
@@ -990,6 +1234,70 @@ export const App: React.FC = () => {
         </button>
       )}
 
+      {/* Downloads Sheet */}
+      {downloadsOpen && (
+        <div className="mob-overlay" onClick={() => setDownloadsOpen(false)}>
+          <div className="mob-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="mob-sheet-header">
+              <span>Downloads</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {!activeTab?.isStartPage && activeTab && (
+                  <button
+                    type="button"
+                    className="mob-pill primary"
+                    onClick={() => startDownload(`${activeHost || 'page'}.html`, activeTab.url)}
+                  >
+                    Save Page
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="mob-pill"
+                  onClick={() =>
+                    setState((prev) => ({
+                      ...prev,
+                      downloads: prev.downloads.filter((d) => d.state === 'downloading')
+                    }))
+                  }
+                >
+                  Clear
+                </button>
+                <button type="button" className="mob-icon-btn neutral" onClick={() => setDownloadsOpen(false)}>
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            <div className="mob-sheet-body">
+              {state.downloads.length === 0 ? (
+                <div className="mob-card" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                  No downloads yet. Open any page and tap <strong>Save Page</strong> to download.
+                </div>
+              ) : (
+                state.downloads.map((dl) => (
+                  <div
+                    key={dl.id}
+                    className="mob-card"
+                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {dl.filename}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                        {dl.state === 'downloading' ? `Downloading ${dl.progress}%` : 'Completed'}
+                      </div>
+                    </div>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: dl.state === 'completed' ? 'var(--shield-green)' : 'var(--accent)' }}>
+                      {dl.progress}%
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Safari-style Page Menu Sheet */}
       {pageMenuOpen && (
         <div className="mob-overlay" onClick={() => setPageMenuOpen(false)}>
@@ -1001,26 +1309,17 @@ export const App: React.FC = () => {
               </button>
             </div>
             <div className="mob-sheet-body">
-              {/* Zoom & Quick Controls */}
               <div className="safari-menu-group">
                 <div className="safari-menu-row" style={{ cursor: 'default' }}>
                   <span>Page Zoom</span>
                   <div className="safari-zoom-pill">
-                    <button
-                      type="button"
-                      className="safari-zoom-btn"
-                      onClick={() => changePageZoom(-10)}
-                    >
+                    <button type="button" className="safari-zoom-btn" onClick={() => changePageZoom(-10)}>
                       A-
                     </button>
                     <span style={{ padding: '0 8px', fontSize: 13, fontWeight: 700 }}>
                       {activeTab?.zoomPercent ?? 100}%
                     </span>
-                    <button
-                      type="button"
-                      className="safari-zoom-btn"
-                      onClick={() => changePageZoom(10)}
-                    >
+                    <button type="button" className="safari-zoom-btn" onClick={() => changePageZoom(10)}>
                       A+
                     </button>
                   </div>
@@ -1068,7 +1367,6 @@ export const App: React.FC = () => {
                 </button>
               </div>
 
-              {/* Bookmarks, Favorites, Reading List */}
               <div className="safari-menu-group">
                 <button
                   type="button"
@@ -1108,7 +1406,6 @@ export const App: React.FC = () => {
                 </button>
               </div>
 
-              {/* Privacy, Animations, Toolbar, Website Settings */}
               <div className="safari-menu-group">
                 <button
                   type="button"
@@ -1473,7 +1770,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Settings & Library Sheet */}
+      {/* Settings Sheet */}
       {settingsOpen && (
         <div className="mob-overlay" onClick={() => setSettingsOpen(false)}>
           <div className="mob-sheet" onClick={(e) => e.stopPropagation()}>
@@ -1487,9 +1784,11 @@ export const App: React.FC = () => {
               {(
                 [
                   ['layout', 'Layout'],
+                  ['profiles', 'Profiles & Containers'],
+                  ['passwords', 'Passwords & Autofill'],
                   ['privacy', 'Privacy'],
+                  ['accessibility', 'Accessibility'],
                   ['library', 'Library'],
-                  ['profiles', 'Containers'],
                   ['about', 'About']
                 ] as const
               ).map(([id, label]) => (
@@ -1617,6 +1916,483 @@ export const App: React.FC = () => {
                 </>
               )}
 
+              {settingsTab === 'profiles' && (
+                <>
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>
+                      Profiles (Active: {activeProfile.name})
+                    </div>
+                    {state.profiles.map((p) => (
+                      <div
+                        key={p.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '6px 0',
+                          borderBottom: '1px solid var(--border-subtle)'
+                        }}
+                      >
+                        <button
+                          type="button"
+                          className={`mob-pill ${p.id === activeProfile.id ? 'primary' : ''}`}
+                          onClick={() => updateSettings({ activeProfileId: p.id })}
+                        >
+                          <User size={13} /> {p.name} {p.lockEnabled ? '🔒' : ''}
+                        </button>
+                        {state.profiles.length > 1 && (
+                          <button
+                            type="button"
+                            className="mob-pill"
+                            style={{ color: 'var(--danger)' }}
+                            onClick={() => {
+                              if (p.lockEnabled) {
+                                setRemoveProfileTargetId(p.id);
+                                setRemoveProfilePinInput('');
+                                setRemoveProfileErr('');
+                              } else {
+                                setState((prev) => {
+                                  const remaining = prev.profiles.filter((x) => x.id !== p.id);
+                                  return {
+                                    ...prev,
+                                    profiles: remaining,
+                                    settings: {
+                                      ...prev.settings,
+                                      activeProfileId:
+                                        prev.settings.activeProfileId === p.id
+                                          ? remaining[0].id
+                                          : prev.settings.activeProfileId
+                                    }
+                                  };
+                                });
+                              }
+                            }}
+                          >
+                            <Trash2 size={13} /> Remove Profile
+                          </button>
+                        )}
+                      </div>
+                    ))}
+
+                    {removeProfileTargetId && (
+                      <div className="mob-card" style={{ background: 'rgba(255,69,58,0.12)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 700 }}>
+                          Enter Profile Password/PIN to Remove
+                        </div>
+                        <input
+                          type="password"
+                          placeholder="PIN / Password"
+                          value={removeProfilePinInput}
+                          onChange={(e) => setRemoveProfilePinInput(e.target.value)}
+                          className="mob-url-form"
+                          style={{ color: 'var(--text-primary)' }}
+                        />
+                        {removeProfileErr && (
+                          <div style={{ fontSize: 12, color: 'var(--danger)' }}>{removeProfileErr}</div>
+                        )}
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="mob-pill primary"
+                            onClick={() => {
+                              const target = state.profiles.find((x) => x.id === removeProfileTargetId);
+                              if (!target) return;
+                              if (removeProfilePinInput !== (target.lockPin || '')) {
+                                setRemoveProfileErr('Incorrect PIN/Password.');
+                                return;
+                              }
+                              setState((prev) => {
+                                const remaining = prev.profiles.filter((x) => x.id !== target.id);
+                                return {
+                                  ...prev,
+                                  profiles: remaining,
+                                  settings: {
+                                    ...prev.settings,
+                                    activeProfileId:
+                                      prev.settings.activeProfileId === target.id
+                                        ? remaining[0].id
+                                        : prev.settings.activeProfileId
+                                  }
+                                };
+                              });
+                              setRemoveProfileTargetId(null);
+                            }}
+                          >
+                            Confirm Remove
+                          </button>
+                          <button
+                            type="button"
+                            className="mob-pill"
+                            onClick={() => setRemoveProfileTargetId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+                      <input
+                        type="text"
+                        placeholder="New profile name"
+                        value={newProfileName}
+                        onChange={(e) => setNewProfileName(e.target.value)}
+                        className="mob-url-form"
+                        style={{ color: 'var(--text-primary)' }}
+                      />
+                      <input
+                        type="password"
+                        placeholder="Optional PIN/Password lock"
+                        value={newProfilePin}
+                        onChange={(e) => setNewProfilePin(e.target.value)}
+                        className="mob-url-form"
+                        style={{ color: 'var(--text-primary)' }}
+                      />
+                      <button
+                        type="button"
+                        className="mob-pill primary"
+                        onClick={() => {
+                          if (!newProfileName.trim()) return;
+                          const created = {
+                            id: makeId('prof'),
+                            name: newProfileName.trim(),
+                            color: '#0a84ff',
+                            lockEnabled: Boolean(newProfilePin.trim()),
+                            lockPin: newProfilePin.trim() || undefined,
+                            blockedWebsites: []
+                          };
+                          setState((prev) => ({
+                            ...prev,
+                            profiles: [...prev.profiles, created],
+                            settings: { ...prev.settings, activeProfileId: created.id }
+                          }));
+                          setNewProfileName('');
+                          setNewProfilePin('');
+                        }}
+                      >
+                        Create Profile
+                      </button>
+                    </div>
+
+                    <div style={{ fontSize: 13, fontWeight: 700, marginTop: 6 }}>
+                      Profile Security • Blocked Websites ({activeProfile.blockedWebsites.length})
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        type="text"
+                        placeholder="Block domain (e.g. example.com)"
+                        value={blockedSiteInput}
+                        onChange={(e) => setBlockedSiteInput(e.target.value)}
+                        className="mob-url-form"
+                        style={{ color: 'var(--text-primary)' }}
+                      />
+                      <button
+                        type="button"
+                        className="mob-pill primary"
+                        onClick={() => {
+                          const domain = blockedSiteInput.trim().toLowerCase();
+                          if (!domain) return;
+                          setState((prev) => ({
+                            ...prev,
+                            profiles: prev.profiles.map((p) =>
+                              p.id === activeProfile.id
+                                ? { ...p, blockedWebsites: [...new Set([...p.blockedWebsites, domain])] }
+                                : p
+                            )
+                          }));
+                          setBlockedSiteInput('');
+                        }}
+                      >
+                        Block
+                      </button>
+                    </div>
+                    {activeProfile.blockedWebsites.map((site) => (
+                      <div key={site} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: 12.5 }}>{site}</span>
+                        <button
+                          type="button"
+                          className="mob-icon-btn neutral"
+                          onClick={() =>
+                            setState((prev) => ({
+                              ...prev,
+                              profiles: prev.profiles.map((p) =>
+                                p.id === activeProfile.id
+                                  ? { ...p, blockedWebsites: p.blockedWebsites.filter((x) => x !== site) }
+                                  : p
+                              )
+                            }))
+                          }
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>
+                      Containers (Active: {activeContainer.name})
+                    </div>
+                    {state.containers.map((c) => (
+                      <div
+                        key={c.id}
+                        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+                      >
+                        <button
+                          type="button"
+                          className={`mob-pill ${c.id === activeContainer.id ? 'primary' : ''}`}
+                          onClick={() => switchContainer(c.id)}
+                        >
+                          {c.name} {c.autoShutMinutes ? `(${c.autoShutMinutes}m)` : ''}
+                        </button>
+                        {c.id !== 'container-main' && (
+                          <button
+                            type="button"
+                            className="mob-icon-btn neutral"
+                            style={{ color: 'var(--danger)' }}
+                            onClick={() => removeContainer(c.id)}
+                            aria-label={`Remove ${c.name}`}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        type="text"
+                        placeholder="New container name"
+                        value={newContainerName}
+                        onChange={(e) => setNewContainerName(e.target.value)}
+                        className="mob-url-form"
+                        style={{ color: 'var(--text-primary)' }}
+                      />
+                      <button
+                        type="button"
+                        className="mob-pill primary"
+                        onClick={() => {
+                          if (!newContainerName.trim()) return;
+                          const created = {
+                            id: makeId('cont'),
+                            name: newContainerName.trim(),
+                            color: '#30d158',
+                            autoShutMinutes: null
+                          };
+                          setState((prev) => ({
+                            ...prev,
+                            containers: [...prev.containers, created]
+                          }));
+                          setNewContainerName('');
+                        }}
+                      >
+                        Add
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {settingsTab === 'passwords' && (
+                <>
+                  <div className="mob-card">
+                    <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 6 }}>
+                      Passwords &amp; Autofill
+                    </div>
+                    <label className="mob-setting-row">
+                      <span>Auto-fill Credentials</span>
+                      <input
+                        type="checkbox"
+                        checked={state.settings.autoFillCredentials}
+                        onChange={(e) => updateSettings({ autoFillCredentials: e.target.checked })}
+                      />
+                    </label>
+                    <label className="mob-setting-row">
+                      <span>Ask to Save Passwords</span>
+                      <input
+                        type="checkbox"
+                        checked={state.settings.askToSavePasswords}
+                        onChange={(e) => updateSettings({ askToSavePasswords: e.target.checked })}
+                      />
+                    </label>
+                    <label className="mob-setting-row">
+                      <span>Show Reveal Password Button</span>
+                      <input
+                        type="checkbox"
+                        checked={state.settings.showRevealPasswordButton}
+                        onChange={(e) => updateSettings({ showRevealPasswordButton: e.target.checked })}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <KeyRound size={15} /> Saved Passwords ({state.passwords.length})
+                    </div>
+                    <input
+                      type="text"
+                      placeholder="Website (e.g. github.com)"
+                      value={pwdOrigin}
+                      onChange={(e) => setPwdOrigin(e.target.value)}
+                      className="mob-url-form"
+                      style={{ color: 'var(--text-primary)' }}
+                    />
+                    <input
+                      type="text"
+                      placeholder="Username / Email"
+                      value={pwdUser}
+                      onChange={(e) => setPwdUser(e.target.value)}
+                      className="mob-url-form"
+                      style={{ color: 'var(--text-primary)' }}
+                    />
+                    <input
+                      type="password"
+                      placeholder="Password"
+                      value={pwdPass}
+                      onChange={(e) => setPwdPass(e.target.value)}
+                      className="mob-url-form"
+                      style={{ color: 'var(--text-primary)' }}
+                    />
+                    <button
+                      type="button"
+                      className="mob-pill primary"
+                      onClick={() => {
+                        if (!pwdOrigin.trim() || !pwdUser.trim() || !pwdPass.trim()) return;
+                        setState((prev) => ({
+                          ...prev,
+                          passwords: [
+                            {
+                              id: makeId('pwd'),
+                              origin: pwdOrigin.trim(),
+                              username: pwdUser.trim(),
+                              password: pwdPass,
+                              createdAt: Date.now()
+                            },
+                            ...prev.passwords
+                          ]
+                        }));
+                        setPwdOrigin('');
+                        setPwdUser('');
+                        setPwdPass('');
+                      }}
+                    >
+                      Save Password
+                    </button>
+                    {state.passwords.map((item) => (
+                      <div key={item.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0' }}>
+                        <div>
+                          <div style={{ fontSize: 13, fontWeight: 600 }}>{item.origin}</div>
+                          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                            {item.username} • {revealedPwdIds[item.id] ? item.password : '••••••••'}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          {state.settings.showRevealPasswordButton && (
+                            <button
+                              type="button"
+                              className="mob-icon-btn neutral"
+                              onClick={() =>
+                                setRevealedPwdIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                              }
+                            >
+                              {revealedPwdIds[item.id] ? <EyeOff size={14} /> : <Eye size={14} />}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="mob-icon-btn neutral"
+                            onClick={() =>
+                              setState((prev) => ({
+                                ...prev,
+                                passwords: prev.passwords.filter((x) => x.id !== item.id)
+                              }))
+                            }
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>
+                      Autofill Addresses &amp; Payments ({state.autofill.length})
+                    </div>
+                    <div className="mob-segmented">
+                      <button
+                        type="button"
+                        className={`mob-seg-btn ${afKind === 'address' ? 'active' : ''}`}
+                        onClick={() => setAfKind('address')}
+                      >
+                        Address
+                      </button>
+                      <button
+                        type="button"
+                        className={`mob-seg-btn ${afKind === 'payment' ? 'active' : ''}`}
+                        onClick={() => setAfKind('payment')}
+                      >
+                        Payment
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      placeholder={afKind === 'address' ? 'Label (e.g. Home)' : 'Card Label (e.g. Visa)'}
+                      value={afLabel}
+                      onChange={(e) => setAfLabel(e.target.value)}
+                      className="mob-url-form"
+                      style={{ color: 'var(--text-primary)' }}
+                    />
+                    <input
+                      type="text"
+                      placeholder={afKind === 'address' ? 'Full Address' : 'Last 4 digits / Expiry'}
+                      value={afDetail}
+                      onChange={(e) => setAfDetail(e.target.value)}
+                      className="mob-url-form"
+                      style={{ color: 'var(--text-primary)' }}
+                    />
+                    <button
+                      type="button"
+                      className="mob-pill primary"
+                      onClick={() => {
+                        if (!afLabel.trim() || !afDetail.trim()) return;
+                        setState((prev) => ({
+                          ...prev,
+                          autofill: [
+                            { id: makeId('af'), kind: afKind, label: afLabel.trim(), detail: afDetail.trim() },
+                            ...prev.autofill
+                          ]
+                        }));
+                        setAfLabel('');
+                        setAfDetail('');
+                      }}
+                    >
+                      Save {afKind === 'address' ? 'Address' : 'Payment'}
+                    </button>
+                    {state.autofill.map((af) => (
+                      <div key={af.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div>
+                          <div style={{ fontSize: 13, fontWeight: 600 }}>{af.label} ({af.kind})</div>
+                          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{af.detail}</div>
+                        </div>
+                        <button
+                          type="button"
+                          className="mob-icon-btn neutral"
+                          onClick={() =>
+                            setState((prev) => ({
+                              ...prev,
+                              autofill: prev.autofill.filter((x) => x.id !== af.id)
+                            }))
+                          }
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+
               {settingsTab === 'privacy' && (
                 <div className="mob-card">
                   <div className="mob-setting-row">
@@ -1689,6 +2465,62 @@ export const App: React.FC = () => {
                     >
                       <Trash2 size={13} /> Clear
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {settingsTab === 'accessibility' && (
+                <div className="mob-card">
+                  <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 6 }}>
+                    Accessibility
+                  </div>
+                  <label className="mob-setting-row">
+                    <span>High-Visibility Focus Outline</span>
+                    <input
+                      type="checkbox"
+                      checked={state.settings.highVisibilityFocusOutline}
+                      onChange={(e) =>
+                        updateSettings({ highVisibilityFocusOutline: e.target.checked })
+                      }
+                    />
+                  </label>
+                  <label className="mob-setting-row">
+                    <span>Reduce Motion (Disable Animations)</span>
+                    <input
+                      type="checkbox"
+                      checked={state.settings.reduceMotion}
+                      onChange={(e) => updateSettings({ reduceMotion: e.target.checked })}
+                    />
+                  </label>
+                  <div className="mob-setting-row">
+                    <span>Default Page Zoom</span>
+                    <select
+                      value={state.settings.defaultPageZoom}
+                      onChange={(e) => updateSettings({ defaultPageZoom: Number(e.target.value) })}
+                      style={{
+                        background: 'var(--bg-input)',
+                        color: 'var(--text-primary)',
+                        border: '1px solid var(--border-subtle)',
+                        borderRadius: 10,
+                        padding: '6px 10px'
+                      }}
+                    >
+                      {[75, 90, 100, 110, 125, 150].map((z) => (
+                        <option key={z} value={z}>
+                          {z}%
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="mob-setting-row">
+                    <span>Font Size ({state.settings.fontSize}px)</span>
+                    <input
+                      type="range"
+                      min={13}
+                      max={20}
+                      value={state.settings.fontSize}
+                      onChange={(e) => updateSettings({ fontSize: Number(e.target.value) })}
+                    />
                   </div>
                 </div>
               )}
@@ -1833,112 +2665,135 @@ export const App: React.FC = () => {
                 </>
               )}
 
-              {settingsTab === 'profiles' && (
+              {settingsTab === 'about' && (
                 <>
-                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <div style={{ fontSize: 14, fontWeight: 700 }}>
-                      Active Profile: {activeProfile.name}
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <DotBrandIcon size={36} />
+                      <div style={{ fontSize: 16, fontWeight: 700 }}>.BROWSER</div>
                     </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {state.profiles.map((p) => (
+
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                        <div style={{ marginTop: 2 }}>
+                          {updateStatus.phase === 'checking' ? (
+                            <RotateCw size={17} style={{ color: 'var(--accent)' }} />
+                          ) : updateStatus.phase === 'error' ? (
+                            <AlertCircle size={17} style={{ color: 'var(--danger)' }} />
+                          ) : (
+                            <CheckCircle2 size={17} style={{ color: 'var(--shield-green)' }} />
+                          )}
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                          <div style={{ fontSize: 13.5, fontWeight: 600 }}>
+                            {updateStatus.phase === 'checking'
+                              ? 'Checking for updates...'
+                              : updateStatus.phase === 'available'
+                              ? `Update available: v${updateStatus.latestVersion}`
+                              : updateStatus.phase === 'error'
+                              ? `Update check failed (${updateStatus.error})`
+                              : '.BROWSER is up to date'}
+                          </div>
+                          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                            Version {APP_VERSION} (Official build) (Android)
+                          </div>
+                          {updateStatus.checkedAt && updateStatus.phase !== 'checking' && (
+                            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                              Last checked {new Date(updateStatus.checkedAt).toLocaleTimeString()}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {updateStatus.phase === 'available' && updateStatus.downloadUrl ? (
                         <button
-                          key={p.id}
                           type="button"
-                          className={`mob-pill ${p.id === activeProfile.id ? 'primary' : ''}`}
-                          onClick={() => updateSettings({ activeProfileId: p.id })}
+                          className="mob-pill primary"
+                          onClick={() => {
+                            startDownload(`BROWSER-Mobile-${updateStatus.latestVersion}.apk`, updateStatus.downloadUrl!);
+                            window.open(updateStatus.downloadUrl, '_blank', 'noopener,noreferrer');
+                          }}
                         >
-                          <User size={13} /> {p.name}
+                          Download APK
                         </button>
-                      ))}
+                      ) : (
+                        <button
+                          type="button"
+                          className="mob-pill primary"
+                          disabled={updateStatus.phase === 'checking'}
+                          onClick={() => checkForUpdates()}
+                        >
+                          {updateStatus.phase === 'error' ? 'Retry' : 'Check for updates'}
+                        </button>
+                      )}
                     </div>
-                    <div style={{ display: 'flex', gap: 8 }}>
+
+                    <div style={{ height: 1, background: 'var(--border-subtle)' }} />
+
+                    <label className="mob-setting-row">
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                        <span style={{ fontSize: 13 }}>Download Updates over metered connections</span>
+                        <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                          Automatically download updates over mobile networks. Charges may apply.
+                        </span>
+                      </div>
                       <input
-                        type="text"
-                        placeholder="New profile name"
-                        value={newProfileName}
-                        onChange={(e) => setNewProfileName(e.target.value)}
-                        className="mob-url-form"
-                        style={{ color: 'var(--text-primary)' }}
+                        type="checkbox"
+                        checked={state.settings.downloadUpdatesOnMetered}
+                        onChange={(e) =>
+                          updateSettings({ downloadUpdatesOnMetered: e.target.checked })
+                        }
                       />
-                      <button
-                        type="button"
-                        className="mob-pill primary"
-                        onClick={() => {
-                          if (!newProfileName.trim()) return;
-                          const created = { id: makeId('prof'), name: newProfileName.trim(), color: '#0a84ff' };
-                          setState((prev) => ({
-                            ...prev,
-                            profiles: [...prev.profiles, created],
-                            settings: { ...prev.settings, activeProfileId: created.id }
-                          }));
-                          setNewProfileName('');
-                        }}
-                      >
-                        Add
-                      </button>
-                    </div>
+                    </label>
+
+                    <label className="mob-setting-row">
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 13 }}>Update when idle</span>
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 600,
+                              padding: '1px 6px',
+                              borderRadius: 999,
+                              background: 'var(--bg-input)',
+                              color: 'var(--text-secondary)'
+                            }}
+                          >
+                            Preview
+                          </span>
+                        </div>
+                        <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                          Apply updates while you&apos;re away and restore your tabs.
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={state.settings.updateWhenIdle}
+                        onChange={(e) => updateSettings({ updateWhenIdle: e.target.checked })}
+                      />
+                    </label>
+
+                    <label className="mob-setting-row">
+                      <span style={{ fontSize: 13 }}>Automatically check for browser updates</span>
+                      <input
+                        type="checkbox"
+                        checked={state.settings.autoCheckUpdates}
+                        onChange={(e) => updateSettings({ autoCheckUpdates: e.target.checked })}
+                      />
+                    </label>
                   </div>
 
-                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <div style={{ fontSize: 14, fontWeight: 700 }}>
-                      Containers (Active: {activeContainer.name})
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {state.containers.map((c) => (
-                        <button
-                          key={c.id}
-                          type="button"
-                          className={`mob-pill ${c.id === activeContainer.id ? 'primary' : ''}`}
-                          onClick={() => switchContainer(c.id)}
-                        >
-                          {c.name}
-                        </button>
-                      ))}
-                    </div>
-                    <div style={{ display: 'flex', gap: 8 }}>
-                      <input
-                        type="text"
-                        placeholder="New container name"
-                        value={newContainerName}
-                        onChange={(e) => setNewContainerName(e.target.value)}
-                        className="mob-url-form"
-                        style={{ color: 'var(--text-primary)' }}
-                      />
-                      <button
-                        type="button"
-                        className="mob-pill primary"
-                        onClick={() => {
-                          if (!newContainerName.trim()) return;
-                          const created = { id: makeId('cont'), name: newContainerName.trim(), color: '#30d158' };
-                          setState((prev) => ({
-                            ...prev,
-                            containers: [...prev.containers, created]
-                          }));
-                          setNewContainerName('');
-                        }}
-                      >
-                        Add
-                      </button>
-                    </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', padding: '0 4px' }}>
+                    This browser is made possible by open source software.
+                  </div>
+
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+                    <div style={{ fontWeight: 700, marginBottom: 2 }}>Build &amp; Engine Details</div>
+                    <div><strong>UI Engine:</strong> React 19 + TypeScript</div>
+                    <div><strong>Runtime:</strong> Capacitor Android + System WebView</div>
                   </div>
                 </>
-              )}
-
-              {settingsTab === 'about' && (
-                <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <DotBrandIcon size={36} />
-                    <div>
-                      <div style={{ fontSize: 16, fontWeight: 700 }}>.BROWSER</div>
-                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                        Version 1.0.0
-                      </div>
-                    </div>
-                  </div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    Built with React 19, TypeScript, Vite, and Capacitor Android WebView.
-                  </div>
-                </div>
               )}
             </div>
           </div>

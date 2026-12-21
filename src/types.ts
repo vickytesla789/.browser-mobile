@@ -33,12 +33,40 @@ export interface MobileContainer {
   id: string;
   name: string;
   color: string;
+  autoShutMinutes: number | null;
 }
 
 export interface MobileProfile {
   id: string;
   name: string;
   color: string;
+  lockEnabled?: boolean;
+  lockPin?: string;
+  blockedWebsites: string[];
+}
+
+export interface MobileSavedPassword {
+  id: string;
+  origin: string;
+  username: string;
+  password: string;
+  createdAt: number;
+}
+
+export interface MobileAutofillItem {
+  id: string;
+  kind: 'address' | 'payment';
+  label: string;
+  detail: string;
+}
+
+export interface MobileDownloadItem {
+  id: string;
+  filename: string;
+  url: string;
+  progress: number;
+  state: 'downloading' | 'completed' | 'failed';
+  createdAt: number;
 }
 
 export interface MobileBookmark {
@@ -94,7 +122,26 @@ export interface MobileSettings {
   spotlightEnabled: boolean;
   sessionRestore: boolean;
   hideToolbar: boolean;
+  autoFillCredentials: boolean;
+  askToSavePasswords: boolean;
+  showRevealPasswordButton: boolean;
+  highVisibilityFocusOutline: boolean;
+  reduceMotion: boolean;
+  defaultPageZoom: number;
+  fontSize: number;
+  autoCheckUpdates: boolean;
+  downloadUpdatesOnMetered: boolean;
+  updateWhenIdle: boolean;
   activeProfileId: string;
+}
+
+export interface MobileUpdateStatus {
+  phase: 'idle' | 'checking' | 'available' | 'up-to-date' | 'error';
+  currentVersion: string;
+  latestVersion?: string;
+  downloadUrl?: string;
+  checkedAt?: number;
+  error?: string;
 }
 
 export interface MobileAppState {
@@ -102,6 +149,9 @@ export interface MobileAppState {
   groups: MobileTabGroup[];
   containers: MobileContainer[];
   profiles: MobileProfile[];
+  passwords: MobileSavedPassword[];
+  autofill: MobileAutofillItem[];
+  downloads: MobileDownloadItem[];
   activeTabId: string;
   activeGroupId: string;
   activeContainerId: string;

@@ -590,3 +590,38 @@ body,
   background: var(--accent);
   color: #ffffff;
 }
+
+.mob-shell.high-focus *:focus-visible {
+  outline: 2.5px solid var(--warning);
+  outline-offset: 2px;
+}
+
+.mob-shell.reduce-motion *,
+.mob-shell.reduce-motion *::before,
+.mob-shell.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  transition-duration: 0.001ms !important;
+}
+
+.dl-ring-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.dl-ring-svg {
+  position: absolute;
+  inset: 2px;
+  width: 32px;
+  height: 32px;
+  transform: rotate(-90deg);
+  pointer-events: none;
+}
