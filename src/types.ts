@@ -94,10 +94,13 @@ export interface MobileHistoryItem {
 export interface MobileSiteSettings {
   reducePrivacyProtections: boolean;
   requestDesktopWebsite: boolean;
-  camera: 'ask' | 'allow' | 'block';
-  microphone: 'ask' | 'allow' | 'block';
-  location: 'ask' | 'allow' | 'block';
-  popups: 'block' | 'allow';
+  useReaderAutomatically: boolean;
+  openLinksInProfileId: string;
+  camera: boolean;
+  microphone: boolean;
+  location: boolean;
+  notifications: boolean;
+  popups: boolean;
 }
 
 export interface MobilePrivacyStats {
@@ -129,6 +132,10 @@ export interface MobileSettings {
   reduceMotion: boolean;
   defaultPageZoom: number;
   fontSize: number;
+  wallpaperPreset: 'none' | 'aurora' | 'ocean' | 'sunset' | 'emerald' | 'custom';
+  customWallpaperDataUrl?: string;
+  glassBlurPx: number;
+  glassOpacityPct: number;
   autoCheckUpdates: boolean;
   downloadUpdatesOnMetered: boolean;
   updateWhenIdle: boolean;

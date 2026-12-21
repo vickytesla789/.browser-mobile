@@ -14,6 +14,7 @@ import {
   EyeOff,
   FolderInput,
   Globe,
+  History,
   Home,
   KeyRound,
   Lock,
@@ -62,10 +63,13 @@ const SEARCH_URLS: Record<SearchEngineId, string> = {
 const DEFAULT_SITE_SETTINGS: MobileSiteSettings = {
   reducePrivacyProtections: false,
   requestDesktopWebsite: false,
-  camera: 'ask',
-  microphone: 'ask',
-  location: 'ask',
-  popups: 'block'
+  useReaderAutomatically: false,
+  openLinksInProfileId: '',
+  camera: false,
+  microphone: false,
+  location: false,
+  notifications: false,
+  popups: false
 };
 
 function makeId(prefix: string): string {
@@ -157,6 +161,9 @@ function createDefaultState(): MobileAppState {
       reduceMotion: false,
       defaultPageZoom: 100,
       fontSize: 15,
+      wallpaperPreset: 'aurora',
+      glassBlurPx: 20,
+      glassOpacityPct: 82,
       autoCheckUpdates: true,
       downloadUpdatesOnMetered: false,
       updateWhenIdle: false,
@@ -247,6 +254,8 @@ export const App: React.FC = () => {
   const [reloadNonce, setReloadNonce] = useState(0);
   const [tabsOpen, setTabsOpen] = useState(false);
   const [pageMenuOpen, setPageMenuOpen] = useState(false);
+  const [quickMenuOpen, setQuickMenuOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [websiteSettingsOpen, setWebsiteSettingsOpen] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [tabActionsTargetId, setTabActionsTargetId] = useState<string | null>(null);
@@ -983,14 +992,45 @@ export const App: React.FC = () => {
         <button
           type="button"
           className="mob-icon-btn"
-          onClick={() => setSettingsOpen(true)}
+          onClick={() => setQuickMenuOpen(true)}
           aria-label="Settings"
         >
-          <MoreHorizontal size={20} />
+          <Settings size={20} />
         </button>
       </div>
     </div>
   );
+
+  const wallpaperBackground = useMemo(() => {
+    const preset = state.settings.wallpaperPreset ?? 'aurora';
+    if (preset === 'custom' && state.settings.customWallpaperDataUrl) {
+      return `url("${state.settings.customWallpaperDataUrl}") center / cover no-repeat`;
+    }
+    if (preset === 'aurora') {
+      return 'radial-gradient(circle at 18% 18%, rgba(10, 132, 255, 0.28), transparent 48%), radial-gradient(circle at 82% 76%, rgba(48, 209, 88, 0.22), transparent 52%), var(--bg-primary)';
+    }
+    if (preset === 'ocean') {
+      return 'linear-gradient(135deg, #071b34 0%, #0d3b66 52%, #0b0f17 100%)';
+    }
+    if (preset === 'sunset') {
+      return 'radial-gradient(circle at 25% 20%, rgba(255, 159, 10, 0.26), transparent 50%), radial-gradient(circle at 80% 80%, rgba(191, 90, 242, 0.26), transparent 52%), var(--bg-primary)';
+    }
+    if (preset === 'emerald') {
+      return 'radial-gradient(circle at 20% 25%, rgba(16, 185, 129, 0.28), transparent 52%), radial-gradient(circle at 85% 75%, rgba(10, 132, 255, 0.22), transparent 50%), var(--bg-primary)';
+    }
+    return 'var(--bg-primary)';
+  }, [state.settings.wallpaperPreset, state.settings.customWallpaperDataUrl]);
+
+  const glassAlpha = Math.max(0.2, Math.min(0.95, (state.settings.glassOpacityPct ?? 82) / 100));
+  const glassCardAlpha = Math.max(0.05, Math.min(0.45, glassAlpha * 0.22));
+  const glassBgCss =
+    state.settings.theme === 'light'
+      ? `rgba(255, 255, 255, ${glassAlpha})`
+      : `rgba(21, 27, 38, ${glassAlpha})`;
+  const glassCardCss =
+    state.settings.theme === 'light'
+      ? `rgba(255, 255, 255, ${Math.min(0.9, glassCardAlpha + 0.35)})`
+      : `rgba(255, 255, 255, ${glassCardAlpha})`;
 
   return (
     <div
@@ -998,7 +1038,13 @@ export const App: React.FC = () => {
         state.settings.highVisibilityFocusOutline ? 'high-focus' : ''
       } ${state.settings.reduceMotion || !state.settings.playAllAnimations ? 'reduce-motion' : ''}`}
       data-theme={state.settings.theme}
-      style={{ fontSize: state.settings.fontSize }}
+      style={{
+        fontSize: state.settings.fontSize,
+        background: wallpaperBackground,
+        ['--glass-blur' as string]: `${state.settings.glassBlurPx ?? 20}px`,
+        ['--bg-glass' as string]: glassBgCss,
+        ['--bg-card' as string]: glassCardCss
+      }}
     >
       {isTablet && !state.settings.hideToolbar && (
         <div className="tablet-tab-strip">
@@ -1232,6 +1278,135 @@ export const App: React.FC = () => {
         >
           Show Toolbar
         </button>
+      )}
+
+      {/* Settings Icon Quick Menu (with History & ... Page Menu) */}
+      {quickMenuOpen && (
+        <div className="mob-overlay" onClick={() => setQuickMenuOpen(false)}>
+          <div className="mob-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="mob-sheet-header">
+              <span>Menu</span>
+              <button type="button" className="mob-icon-btn neutral" onClick={() => setQuickMenuOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="mob-sheet-body">
+              <div className="safari-menu-group">
+                <button
+                  type="button"
+                  className="safari-menu-row"
+                  onClick={() => {
+                    setQuickMenuOpen(false);
+                    setPageMenuOpen(true);
+                  }}
+                >
+                  <span>Page &amp; Website Options (...)</span>
+                  <MoreHorizontal size={18} style={{ color: 'var(--accent)' }} />
+                </button>
+                <button
+                  type="button"
+                  className="safari-menu-row"
+                  onClick={() => {
+                    setQuickMenuOpen(false);
+                    setHistoryOpen(true);
+                  }}
+                >
+                  <span>History ({state.history.length})</span>
+                  <History size={18} />
+                </button>
+                <button
+                  type="button"
+                  className="safari-menu-row"
+                  onClick={() => {
+                    setQuickMenuOpen(false);
+                    setTabsOpen(true);
+                  }}
+                >
+                  <span>Tabs &amp; Containers ({containerTabs.length})</span>
+                  <FolderInput size={18} />
+                </button>
+                <button
+                  type="button"
+                  className="safari-menu-row"
+                  onClick={() => {
+                    setQuickMenuOpen(false);
+                    setDownloadsOpen(true);
+                  }}
+                >
+                  <span>Downloads ({state.downloads.length})</span>
+                  <Download size={18} />
+                </button>
+                <button
+                  type="button"
+                  className="safari-menu-row"
+                  onClick={() => {
+                    setQuickMenuOpen(false);
+                    setSettingsOpen(true);
+                  }}
+                >
+                  <span>All Settings</span>
+                  <Settings size={18} />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* History Sheet */}
+      {historyOpen && (
+        <div className="mob-overlay" onClick={() => setHistoryOpen(false)}>
+          <div className="mob-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="mob-sheet-header">
+              <span>History ({state.history.length})</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="mob-pill"
+                  onClick={() => setState((prev) => ({ ...prev, history: [] }))}
+                >
+                  <Trash2 size={13} /> Clear
+                </button>
+                <button type="button" className="mob-icon-btn neutral" onClick={() => setHistoryOpen(false)}>
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            <div className="mob-sheet-body">
+              {state.history.length === 0 ? (
+                <div className="mob-card" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                  No browsing history yet.
+                </div>
+              ) : (
+                <div className="safari-menu-group">
+                  {state.history.map((h) => (
+                    <button
+                      key={h.id}
+                      type="button"
+                      className="safari-menu-row"
+                      onClick={() => {
+                        navigateActiveTab(h.url);
+                        setHistoryOpen(false);
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {h.title}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {h.url}
+                        </div>
+                      </div>
+                      <span style={{ fontSize: 11, color: 'var(--text-secondary)', flexShrink: 0 }}>
+                        {new Date(h.visitedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Downloads Sheet */}
@@ -1492,6 +1667,16 @@ export const App: React.FC = () => {
                   />
                 </label>
                 <label className="safari-menu-row">
+                  <span>Use Reader Automatically</span>
+                  <input
+                    type="checkbox"
+                    checked={activeSiteSettings.useReaderAutomatically}
+                    onChange={(e) =>
+                      updateSiteSettings(activeHost, { useReaderAutomatically: e.target.checked })
+                    }
+                  />
+                </label>
+                <label className="safari-menu-row">
                   <span>Reduce Privacy Protections</span>
                   <input
                     type="checkbox"
@@ -1501,36 +1686,12 @@ export const App: React.FC = () => {
                     }
                   />
                 </label>
-                {(['camera', 'microphone', 'location'] as const).map((perm) => (
-                  <div key={perm} className="safari-menu-row">
-                    <span style={{ textTransform: 'capitalize' }}>{perm}</span>
-                    <select
-                      value={activeSiteSettings[perm]}
-                      onChange={(e) =>
-                        updateSiteSettings(activeHost, {
-                          [perm]: e.target.value as 'ask' | 'allow' | 'block'
-                        })
-                      }
-                      style={{
-                        background: 'var(--bg-input)',
-                        color: 'var(--text-primary)',
-                        border: '1px solid var(--border-subtle)',
-                        borderRadius: 8,
-                        padding: '4px 8px'
-                      }}
-                    >
-                      <option value="ask">Ask</option>
-                      <option value="allow">Allow</option>
-                      <option value="block">Deny</option>
-                    </select>
-                  </div>
-                ))}
                 <div className="safari-menu-row">
-                  <span>Pop-ups</span>
+                  <span>Open Links in Profile</span>
                   <select
-                    value={activeSiteSettings.popups}
+                    value={activeSiteSettings.openLinksInProfileId}
                     onChange={(e) =>
-                      updateSiteSettings(activeHost, { popups: e.target.value as 'block' | 'allow' })
+                      updateSiteSettings(activeHost, { openLinksInProfileId: e.target.value })
                     }
                     style={{
                       background: 'var(--bg-input)',
@@ -1540,10 +1701,40 @@ export const App: React.FC = () => {
                       padding: '4px 8px'
                     }}
                   >
-                    <option value="block">Block</option>
-                    <option value="allow">Allow</option>
+                    <option value="">Current ({activeProfile.name})</option>
+                    {state.profiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
+              </div>
+
+              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', paddingLeft: 4 }}>
+                WEBSITE DEVICE ACCESS
+              </div>
+              <div className="safari-menu-group">
+                {(
+                  [
+                    ['camera', 'Camera'],
+                    ['microphone', 'Microphone'],
+                    ['location', 'Location'],
+                    ['notifications', 'Notifications'],
+                    ['popups', 'Pop-ups']
+                  ] as const
+                ).map(([perm, label]) => (
+                  <label key={perm} className="safari-menu-row">
+                    <span>{label}</span>
+                    <input
+                      type="checkbox"
+                      checked={activeSiteSettings[perm]}
+                      onChange={(e) =>
+                        updateSiteSettings(activeHost, { [perm]: e.target.checked })
+                      }
+                    />
+                  </label>
+                ))}
               </div>
             </div>
           </div>
@@ -1912,6 +2103,90 @@ export const App: React.FC = () => {
                         onChange={(e) => updateSettings({ sessionRestore: e.target.checked })}
                       />
                     </label>
+                  </div>
+
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>
+                      Background Wallpaper &amp; Glassy Effect
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {(
+                        [
+                          ['none', 'None'],
+                          ['aurora', 'Aurora'],
+                          ['ocean', 'Ocean'],
+                          ['sunset', 'Sunset'],
+                          ['emerald', 'Emerald']
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className={`mob-pill ${state.settings.wallpaperPreset === id ? 'primary' : ''}`}
+                          onClick={() => updateSettings({ wallpaperPreset: id })}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <label className="mob-pill" style={{ cursor: 'pointer' }}>
+                        Upload Custom Wallpaper
+                        <input
+                          type="file"
+                          accept="image/*"
+                          style={{ display: 'none' }}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            const reader = new FileReader();
+                            reader.onload = () => {
+                              if (typeof reader.result === 'string') {
+                                updateSettings({
+                                  wallpaperPreset: 'custom',
+                                  customWallpaperDataUrl: reader.result
+                                });
+                              }
+                            };
+                            reader.readAsDataURL(file);
+                          }}
+                        />
+                      </label>
+                      {state.settings.customWallpaperDataUrl && (
+                        <button
+                          type="button"
+                          className="mob-pill"
+                          onClick={() =>
+                            updateSettings({
+                              wallpaperPreset: 'aurora',
+                              customWallpaperDataUrl: undefined
+                            })
+                          }
+                        >
+                          Clear Custom
+                        </button>
+                      )}
+                    </div>
+                    <div className="mob-setting-row">
+                      <span>Glass Blur ({state.settings.glassBlurPx ?? 20}px)</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={32}
+                        value={state.settings.glassBlurPx ?? 20}
+                        onChange={(e) => updateSettings({ glassBlurPx: Number(e.target.value) })}
+                      />
+                    </div>
+                    <div className="mob-setting-row">
+                      <span>Glass Opacity ({state.settings.glassOpacityPct ?? 82}%)</span>
+                      <input
+                        type="range"
+                        min={20}
+                        max={95}
+                        value={state.settings.glassOpacityPct ?? 82}
+                        onChange={(e) => updateSettings({ glassOpacityPct: Number(e.target.value) })}
+                      />
+                    </div>
                   </div>
                 </>
               )}

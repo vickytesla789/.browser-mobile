@@ -146,8 +146,8 @@ body,
   gap: 6px;
   padding: 8px 12px;
   background: var(--bg-glass);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
+  backdrop-filter: blur(var(--glass-blur, 22px));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 22px));
   border-color: var(--border-subtle);
   z-index: 20;
   transition: transform 0.25s cubic-bezier(0.32, 0.72, 0, 1);
@@ -335,6 +335,8 @@ body,
 
 .mob-card {
   background: var(--bg-card);
+  backdrop-filter: blur(var(--glass-blur, 14px));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 14px));
   border: 1px solid var(--border-subtle);
   border-radius: 16px;
   padding: 14px;
