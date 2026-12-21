@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -49,7 +49,7 @@ import {
   SearchEngineId
 } from './types';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.2.0';
 const GITHUB_RELEASE_API = 'https://api.github.com/repos/vickytesla789/.browser-mobile/releases/latest';
 
 const STORAGE_KEY = 'dot_browser_mobile_app_v4';
@@ -167,6 +167,7 @@ function createDefaultState(): MobileAppState {
       appLockBiometrics: true,
       appLockPin: '',
       spotlightEnabled: true,
+      showFavoritesOnHome: true,
       sessionRestore: true,
       hideToolbar: false,
       autoFillCredentials: true,
@@ -290,6 +291,13 @@ export const App: React.FC = () => {
 
   const [newBookmarkTitle, setNewBookmarkTitle] = useState('');
   const [newBookmarkUrl, setNewBookmarkUrl] = useState('');
+  const [favoriteActionTargetId, setFavoriteActionTargetId] = useState<string | null>(null);
+  const [editingFavorite, setEditingFavorite] = useState(false);
+  const [editFavTitle, setEditFavTitle] = useState('');
+  const [editFavUrl, setEditFavUrl] = useState('');
+  const [addFavoriteOpen, setAddFavoriteOpen] = useState(false);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressTriggeredRef = useRef(false);
   const [newContainerName, setNewContainerName] = useState('');
   const [newProfileName, setNewProfileName] = useState('');
   const [newProfilePin, setNewProfilePin] = useState('');
@@ -891,6 +899,27 @@ export const App: React.FC = () => {
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference * (1 - dlPercent / 100);
 
+  const startFavoriteLongPress = (bmId: string) => {
+    longPressTriggeredRef.current = false;
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTriggeredRef.current = true;
+      setEditingFavorite(false);
+      setFavoriteActionTargetId(bmId);
+    }, 500);
+  };
+
+  const cancelFavoriteLongPress = () => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  const favoriteActionTarget = favoriteActionTargetId
+    ? state.bookmarks.find((b) => b.id === favoriteActionTargetId) ?? null
+    : null;
+
   const activeHiddenZones = activeSiteSettings.hiddenZones ?? [];
   const hasHiddenItems = Boolean(!activeTab?.isStartPage && activeHiddenZones.length > 0);
 
@@ -1260,37 +1289,65 @@ export const App: React.FC = () => {
             </div>
 
             <div>
-              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 10 }}>
-                FAVORITES
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                  FAVORITES
+                </span>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                  <span>{state.settings.showFavoritesOnHome ? 'On' : 'Off'}</span>
+                  <input
+                    type="checkbox"
+                    checked={state.settings.showFavoritesOnHome}
+                    onChange={(e) => updateSettings({ showFavoritesOnHome: e.target.checked })}
+                  />
+                </label>
               </div>
-              <div className="mob-shortcuts-grid">
-                {favorites.map((bm) => (
+              {state.settings.showFavoritesOnHome && (
+                <div className="mob-shortcuts-grid">
+                  {favorites.map((bm) => (
+                    <button
+                      key={bm.id}
+                      type="button"
+                      className="mob-shortcut-tile"
+                      onPointerDown={() => startFavoriteLongPress(bm.id)}
+                      onPointerUp={cancelFavoriteLongPress}
+                      onPointerLeave={cancelFavoriteLongPress}
+                      onPointerCancel={cancelFavoriteLongPress}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setEditingFavorite(false);
+                        setFavoriteActionTargetId(bm.id);
+                      }}
+                      onClick={() => {
+                        if (longPressTriggeredRef.current) {
+                          longPressTriggeredRef.current = false;
+                          return;
+                        }
+                        navigateActiveTab(bm.url);
+                      }}
+                    >
+                      <div className="mob-shortcut-badge">
+                        {bm.title.slice(0, 1).toUpperCase()}
+                      </div>
+                      <span className="mob-shortcut-label">{bm.title}</span>
+                    </button>
+                  ))}
                   <button
-                    key={bm.id}
                     type="button"
                     className="mob-shortcut-tile"
-                    onClick={() => navigateActiveTab(bm.url)}
+                    onClick={() => {
+                      setNewBookmarkTitle('');
+                      setNewBookmarkUrl('');
+                      setAddFavoriteOpen(true);
+                    }}
                   >
                     <div className="mob-shortcut-badge">
-                      {bm.title.slice(0, 1).toUpperCase()}
+                      <Plus size={18} />
                     </div>
-                    <span className="mob-shortcut-label">{bm.title}</span>
+                    <span className="mob-shortcut-label">Add</span>
                   </button>
-                ))}
-                <button
-                  type="button"
-                  className="mob-shortcut-tile"
-                  onClick={() => {
-                    setSettingsTab('library');
-                    setSettingsOpen(true);
-                  }}
-                >
-                  <div className="mob-shortcut-badge">
-                    <Plus size={18} />
-                  </div>
-                  <span className="mob-shortcut-label">Add</span>
-                </button>
-              </div>
+                </div>
+              )}
             </div>
 
             <div className="mob-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
@@ -2342,6 +2399,14 @@ export const App: React.FC = () => {
                       />
                     </label>
                     <label className="mob-setting-row">
+                      <span>Show Favorites on Home Page</span>
+                      <input
+                        type="checkbox"
+                        checked={state.settings.showFavoritesOnHome}
+                        onChange={(e) => updateSettings({ showFavoritesOnHome: e.target.checked })}
+                      />
+                    </label>
+                    <label className="mob-setting-row">
                       <span>Restore Previous Tabs</span>
                       <input
                         type="checkbox"
@@ -3162,10 +3227,35 @@ export const App: React.FC = () => {
                     {state.bookmarks.map((bm) => (
                       <div
                         key={bm.id}
-                        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 0' }}
+                        onPointerDown={() => startFavoriteLongPress(bm.id)}
+                        onPointerUp={cancelFavoriteLongPress}
+                        onPointerLeave={cancelFavoriteLongPress}
+                        onPointerCancel={cancelFavoriteLongPress}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setEditingFavorite(false);
+                          setFavoriteActionTargetId(bm.id);
+                        }}
+                        style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 0', userSelect: 'none' }}
                       >
-                        <span style={{ fontSize: 13 }}>{bm.title}</span>
-                        <div style={{ display: 'flex', gap: 6 }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 13, fontWeight: 600 }}>{bm.title}</div>
+                          <div style={{ fontSize: 11, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{bm.url}</div>
+                        </div>
+                        <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="mob-pill"
+                            style={{ height: 28, padding: '0 8px', fontSize: 11.5 }}
+                            onClick={() => {
+                              setEditFavTitle(bm.title);
+                              setEditFavUrl(bm.url);
+                              setEditingFavorite(true);
+                              setFavoriteActionTargetId(bm.id);
+                            }}
+                          >
+                            Edit
+                          </button>
                           <button
                             type="button"
                             className="mob-icon-btn neutral"
@@ -3385,6 +3475,165 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+      {/* Add Favorite Sheet (from Home Page) */}
+      {addFavoriteOpen && (
+        <div className="mob-overlay" onClick={() => setAddFavoriteOpen(false)}>
+          <div className="mob-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="mob-sheet-header">
+              <span>Add to Favorites</span>
+              <button type="button" className="mob-icon-btn neutral" onClick={() => setAddFavoriteOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="mob-sheet-body">
+              <input
+                type="text"
+                placeholder="Title (e.g. YouTube)"
+                value={newBookmarkTitle}
+                onChange={(e) => setNewBookmarkTitle(e.target.value)}
+                className="mob-url-form"
+                style={{ width: '100%', color: 'var(--text-primary)' }}
+              />
+              <input
+                type="text"
+                placeholder="Website URL (e.g. https://youtube.com)"
+                value={newBookmarkUrl}
+                onChange={(e) => setNewBookmarkUrl(e.target.value)}
+                className="mob-url-form"
+                style={{ width: '100%', color: 'var(--text-primary)' }}
+              />
+              <button
+                type="button"
+                className="mob-pill primary"
+                onClick={() => {
+                  if (!newBookmarkUrl.trim()) return;
+                  const url = resolveInputUrl(
+                    newBookmarkUrl,
+                    state.settings.searchEngine,
+                    state.settings.httpsOnly
+                  );
+                  setState((prev) => ({
+                    ...prev,
+                    bookmarks: [
+                      ...prev.bookmarks,
+                      {
+                        id: makeId('bm'),
+                        title: newBookmarkTitle.trim() || hostLabel(url),
+                        url,
+                        isFavorite: true,
+                        createdAt: Date.now()
+                      }
+                    ]
+                  }));
+                  setNewBookmarkTitle('');
+                  setNewBookmarkUrl('');
+                  setAddFavoriteOpen(false);
+                }}
+              >
+                Add to Favorites
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Long-Press Favorite Actions & Edit Sheet */}
+      {favoriteActionTarget && (
+        <div className="mob-overlay" onClick={() => setFavoriteActionTargetId(null)}>
+          <div className="mob-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="mob-sheet-header">
+              <span>{editingFavorite ? 'Edit Favorite' : favoriteActionTarget.title}</span>
+              <button type="button" className="mob-icon-btn neutral" onClick={() => setFavoriteActionTargetId(null)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="mob-sheet-body">
+              {editingFavorite ? (
+                <>
+                  <input
+                    type="text"
+                    placeholder="Favorite Title"
+                    value={editFavTitle}
+                    onChange={(e) => setEditFavTitle(e.target.value)}
+                    className="mob-url-form"
+                    style={{ width: '100%', color: 'var(--text-primary)' }}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Website URL"
+                    value={editFavUrl}
+                    onChange={(e) => setEditFavUrl(e.target.value)}
+                    className="mob-url-form"
+                    style={{ width: '100%', color: 'var(--text-primary)' }}
+                  />
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="mob-pill primary"
+                      onClick={() => {
+                        if (!editFavUrl.trim()) return;
+                        const resolved = resolveInputUrl(
+                          editFavUrl,
+                          state.settings.searchEngine,
+                          state.settings.httpsOnly
+                        );
+                        setState((prev) => ({
+                          ...prev,
+                          bookmarks: prev.bookmarks.map((b) =>
+                            b.id === favoriteActionTarget.id
+                              ? { ...b, title: editFavTitle.trim() || hostLabel(resolved), url: resolved }
+                              : b
+                          )
+                        }));
+                        setFavoriteActionTargetId(null);
+                      }}
+                    >
+                      Save Changes
+                    </button>
+                    <button
+                      type="button"
+                      className="mob-pill"
+                      onClick={() => setEditingFavorite(false)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="safari-menu-group">
+                  <button
+                    type="button"
+                    className="safari-menu-row"
+                    onClick={() => {
+                      setEditFavTitle(favoriteActionTarget.title);
+                      setEditFavUrl(favoriteActionTarget.url);
+                      setEditingFavorite(true);
+                    }}
+                  >
+                    <span>Edit Favorite</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="safari-menu-row"
+                    style={{ color: 'var(--danger)' }}
+                    onClick={() => {
+                      setState((prev) => ({
+                        ...prev,
+                        bookmarks: prev.bookmarks.filter((b) => b.id !== favoriteActionTarget.id)
+                      }));
+                      setFavoriteActionTargetId(null);
+                    }}
+                  >
+                    <span>Remove from Favorites</span>
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Biometric / Passcode Privacy Lock Overlay */}
       {privacyLocked && (
         <div className="mob-lock-overlay">

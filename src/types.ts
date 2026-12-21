@@ -128,6 +128,7 @@ export interface MobileSettings {
   appLockBiometrics: boolean;
   appLockPin: string;
   spotlightEnabled: boolean;
+  showFavoritesOnHome: boolean;
   sessionRestore: boolean;
   hideToolbar: boolean;
   autoFillCredentials: boolean;
