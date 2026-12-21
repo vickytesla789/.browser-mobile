@@ -1,6 +1,9 @@
 {
   "name": "dot-browser-mobile",
   "version": "1.0.0",
+  "author": "vicky",
+  "copyright": "Copyright © 2026 Zetelium",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {

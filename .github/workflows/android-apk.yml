@@ -47,7 +47,7 @@ jobs:
             echo "ANDROID_KEY_ALIAS=$ANDROID_KEY_ALIAS" >> $GITHUB_ENV
             echo "ANDROID_KEY_PASS=$ANDROID_KEY_PASS" >> $GITHUB_ENV
           else
-            keytool -genkeypair -v -keystore android/app/release-keystore.jks -storetype PKCS12 -keyalg RSA -keysize 2048 -validity 10000 -alias dotbrowser -storepass dotbrowser123 -keypass dotbrowser123 -dname "CN=.BROWSER Mobile, O=.BROWSER Team, C=US"
+            keytool -genkeypair -v -keystore android/app/release-keystore.jks -storetype PKCS12 -keyalg RSA -keysize 2048 -validity 10000 -alias dotbrowser -storepass dotbrowser123 -keypass dotbrowser123 -dname "CN=.BROWSER Mobile, O=Zetelium, C=US"
             echo "ANDROID_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/release-keystore.jks" >> $GITHUB_ENV
             echo "ANDROID_KEYSTORE_PASS=dotbrowser123" >> $GITHUB_ENV
             echo "ANDROID_KEY_ALIAS=dotbrowser" >> $GITHUB_ENV

@@ -66,12 +66,21 @@ const DEFAULT_SITE_SETTINGS: MobileSiteSettings = {
   requestDesktopWebsite: false,
   useReaderAutomatically: false,
   openLinksInProfileId: '',
+  hiddenZones: [],
   camera: false,
   microphone: false,
   location: false,
   notifications: false,
   popups: false
 };
+
+const DISTRACTION_ZONES = [
+  { id: 'top-banner', label: 'Top Banner', style: { top: 0, left: 0, right: 0, height: '14%' } },
+  { id: 'left-rail', label: 'Left Sidebar', style: { top: '14%', left: 0, width: '24%', bottom: '16%' } },
+  { id: 'center-popup', label: 'Popup / Overlay', style: { top: '24%', left: '24%', right: '24%', height: '38%' } },
+  { id: 'right-rail', label: 'Right Sidebar', style: { top: '14%', right: 0, width: '24%', bottom: '16%' } },
+  { id: 'bottom-sticky', label: 'Bottom Sticky Ad', style: { bottom: 0, left: 0, right: 0, height: '16%' } }
+] as const;
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -299,6 +308,8 @@ export const App: React.FC = () => {
 
   const [defaultSavedToast, setDefaultSavedToast] = useState(false);
   const [blockedNotice, setBlockedNotice] = useState('');
+  const [distractionSelectMode, setDistractionSelectMode] = useState(false);
+  const [pendingHiddenZones, setPendingHiddenZones] = useState<string[]>([]);
   const [privacyLocked, setPrivacyLocked] = useState<boolean>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -880,12 +891,24 @@ export const App: React.FC = () => {
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference * (1 - dlPercent / 100);
 
+  const activeHiddenZones = activeSiteSettings.hiddenZones ?? [];
+  const hasHiddenItems = Boolean(!activeTab?.isStartPage && activeHiddenZones.length > 0);
+
   const chromeBar = !state.settings.hideToolbar && (
     <div className={`mob-chrome ${state.settings.barPosition}`}>
       <div className="mob-search-row">
         <button
           type="button"
           className="mob-icon-btn"
+          style={
+            hasHiddenItems || distractionSelectMode
+              ? {
+                  background: 'rgba(10, 132, 255, 0.22)',
+                  color: 'var(--accent)',
+                  border: '1px solid var(--accent)'
+                }
+              : undefined
+          }
           onClick={() => setPageMenuOpen(true)}
           aria-label="Page Menu"
           title="Page Menu"
@@ -1365,11 +1388,109 @@ export const App: React.FC = () => {
                 style={{
                   transform: `scale(${(activeTab?.zoomPercent || 100) / 100})`,
                   width: `${10000 / (activeTab?.zoomPercent || 100)}%`,
-                  height: `${10000 / (activeTab?.zoomPercent || 100)}%`,
-                  filter: activeTab?.hideDistractions ? 'contrast(0.98) saturate(0.92)' : undefined
+                  height: `${10000 / (activeTab?.zoomPercent || 100)}%`
                 }}
                 sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
               />
+              {/* Committed hidden distraction masks */}
+              {!distractionSelectMode &&
+                activeHiddenZones.map((zoneId) => {
+                  const zone = DISTRACTION_ZONES.find((z) => z.id === zoneId);
+                  if (!zone) return null;
+                  return (
+                    <div
+                      key={zone.id}
+                      style={{
+                        position: 'absolute',
+                        ...zone.style,
+                        background: 'var(--bg-primary)',
+                        opacity: 0.96,
+                        pointerEvents: 'none',
+                        zIndex: 5
+                      }}
+                    />
+                  );
+                })}
+              {/* Interactive multi-select distraction picker */}
+              {distractionSelectMode && (
+                <>
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 10,
+                      left: '50%',
+                      transform: 'translateX(-50%)',
+                      zIndex: 30,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      padding: '6px 10px 6px 14px',
+                      borderRadius: 999,
+                      background: 'rgba(18, 22, 34, 0.94)',
+                      color: '#fff',
+                      fontSize: 12,
+                      border: '1px solid rgba(255,255,255,0.22)',
+                      boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    <span>Select items ({pendingHiddenZones.length})</span>
+                    <button
+                      type="button"
+                      className="mob-pill primary"
+                      style={{ height: 26, padding: '0 10px', fontSize: 11.5 }}
+                      onClick={() => {
+                        if (activeHost) {
+                          updateSiteSettings(activeHost, { hiddenZones: pendingHiddenZones });
+                        }
+                        setDistractionSelectMode(false);
+                      }}
+                    >
+                      ✓ Done
+                    </button>
+                    <button
+                      type="button"
+                      className="mob-pill"
+                      style={{ height: 26, padding: '0 10px', fontSize: 11.5, color: '#ff6961' }}
+                      onClick={() => {
+                        setPendingHiddenZones([]);
+                        setDistractionSelectMode(false);
+                      }}
+                    >
+                      ✕ Cancel
+                    </button>
+                  </div>
+                  {DISTRACTION_ZONES.map((zone) => {
+                    const selected = pendingHiddenZones.includes(zone.id);
+                    return (
+                      <button
+                        key={zone.id}
+                        type="button"
+                        onClick={() =>
+                          setPendingHiddenZones((prev) =>
+                            prev.includes(zone.id)
+                              ? prev.filter((id) => id !== zone.id)
+                              : [...prev, zone.id]
+                          )
+                        }
+                        style={{
+                          position: 'absolute',
+                          ...zone.style,
+                          zIndex: 15,
+                          border: selected ? '2px solid var(--accent)' : '2px dashed rgba(10,132,255,0.7)',
+                          background: selected ? 'rgba(11, 15, 23, 0.92)' : 'rgba(10, 132, 255, 0.14)',
+                          color: '#fff',
+                          fontSize: 12,
+                          fontWeight: 700,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {selected ? `Hidden: ${zone.label}` : `Tap to hide: ${zone.label}`}
+                      </button>
+                    );
+                  })}
+                </>
+              )}
             </div>
           </div>
         )}
@@ -1609,21 +1730,36 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   className="safari-menu-row"
+                  disabled={!activeTab || activeTab.isStartPage}
                   onClick={() => {
-                    if (!activeTab) return;
-                    setState((prev) => ({
-                      ...prev,
-                      tabs: prev.tabs.map((t) =>
-                        t.id === activeTab.id ? { ...t, hideDistractions: !t.hideDistractions } : t
-                      )
-                    }));
+                    setPendingHiddenZones([...activeHiddenZones]);
+                    setDistractionSelectMode(true);
+                    setPageMenuOpen(false);
                   }}
                 >
                   <span>Hide Distracting Items</span>
-                  <span style={{ color: activeTab?.hideDistractions ? 'var(--accent)' : 'var(--text-secondary)' }}>
-                    {activeTab?.hideDistractions ? 'On' : 'Off'}
+                  <span style={{ color: distractionSelectMode ? 'var(--accent)' : 'var(--text-secondary)' }}>
+                    Select
                   </span>
                 </button>
+                {hasHiddenItems && (
+                  <button
+                    type="button"
+                    className="safari-menu-row"
+                    style={{
+                      color: 'var(--accent)',
+                      fontWeight: 700,
+                      background: 'rgba(10, 132, 255, 0.12)'
+                    }}
+                    onClick={() => {
+                      if (activeHost) updateSiteSettings(activeHost, { hiddenZones: [] });
+                      setPageMenuOpen(false);
+                    }}
+                  >
+                    <span>Show Hidden Items ({activeHiddenZones.length})</span>
+                    <RotateCw size={16} />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="safari-menu-row"
@@ -3233,8 +3369,9 @@ export const App: React.FC = () => {
                     </label>
                   </div>
 
-                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', padding: '0 4px' }}>
-                    This browser is made possible by open source software.
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', padding: '0 4px', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    <div>This browser is made possible by open source software.</div>
+                    <div>Zetelium • Author: vicky • © 2026 Zetelium. All rights reserved.</div>
                   </div>
 
                   <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>

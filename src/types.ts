@@ -97,6 +97,7 @@ export interface MobileSiteSettings {
   requestDesktopWebsite: boolean;
   useReaderAutomatically: boolean;
   openLinksInProfileId: string;
+  hiddenZones?: string[];
   camera: boolean;
   microphone: boolean;
   location: boolean;
