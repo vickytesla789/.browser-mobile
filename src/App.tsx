@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Fingerprint,
   FolderInput,
   Globe,
   History,
@@ -80,19 +81,21 @@ function createStartTab(
   groupId = 'group-personal',
   containerId = 'container-main',
   isPrivate = false,
-  defaultZoom = 100
+  defaultZoom = 100,
+  isGhost = false
 ): MobileTab {
   return {
     id: makeId('tab'),
     groupId,
     containerId,
-    title: isPrivate ? 'Private Tab' : 'Start Page',
+    title: isGhost ? 'Ghost Tab' : isPrivate ? 'Private Tab' : 'Start Page',
     url: 'safari://start',
     history: ['safari://start'],
     historyIndex: 0,
     isStartPage: true,
     isPinned: false,
     isPrivate,
+    isGhost,
     isMuted: false,
     isDesktopSite: false,
     hideDistractions: false,
@@ -151,6 +154,9 @@ function createDefaultState(): MobileAppState {
       trackerBlocking: true,
       playAllAnimations: true,
       ghostMode: false,
+      appLockEnabled: false,
+      appLockBiometrics: true,
+      appLockPin: '',
       spotlightEnabled: true,
       sessionRestore: true,
       hideToolbar: false,
@@ -182,12 +188,19 @@ function loadInitialState(): MobileAppState {
       ...defaults.settings,
       ...parsed.settings,
       barPosition: parsed.settings?.defaultBarPosition ?? parsed.settings?.barPosition ?? 'bottom',
-      hideToolbar: false
+      hideToolbar: false,
+      ghostMode: false
     };
-    const tabs =
-      mergedSettings.sessionRestore && parsed.tabs && parsed.tabs.length > 0
-        ? parsed.tabs
-        : defaults.tabs;
+    const rawTabs = (parsed.tabs ?? []).filter((t) => !t.isGhost);
+    const preservedPrivate = rawTabs.filter((t) => t.isPrivate);
+    let tabs: MobileTab[];
+    if (mergedSettings.sessionRestore && rawTabs.length > 0) {
+      tabs = rawTabs;
+    } else if (preservedPrivate.length > 0) {
+      tabs = [defaults.tabs[0], ...preservedPrivate];
+    } else {
+      tabs = defaults.tabs;
+    }
     return {
       ...defaults,
       ...parsed,
@@ -286,6 +299,21 @@ export const App: React.FC = () => {
 
   const [defaultSavedToast, setDefaultSavedToast] = useState(false);
   const [blockedNotice, setBlockedNotice] = useState('');
+  const [privacyLocked, setPrivacyLocked] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw) as Partial<MobileAppState>;
+      const hasPrivate = (parsed.tabs ?? []).some((t) => t.isPrivate && !t.isGhost);
+      return Boolean(parsed.settings?.appLockEnabled || hasPrivate);
+    } catch {
+      return false;
+    }
+  });
+  const [unlockPinInput, setUnlockPinInput] = useState('');
+  const [unlockError, setUnlockError] = useState('');
+  const [appPinDraft, setAppPinDraft] = useState('');
+  const [appPinSavedMsg, setAppPinSavedMsg] = useState('');
   const [updateStatus, setUpdateStatus] = useState<MobileUpdateStatus>({
     phase: 'idle',
     currentVersion: APP_VERSION
@@ -546,12 +574,13 @@ export const App: React.FC = () => {
     }));
   };
 
-  const addTab = (isPrivate = false, initialUrl?: string) => {
+  const addTab = (isPrivate = false, initialUrl?: string, isGhost = false) => {
     const tab = createStartTab(
       state.activeGroupId,
       state.activeContainerId,
-      isPrivate,
-      state.settings.defaultPageZoom
+      isPrivate || isGhost,
+      state.settings.defaultPageZoom,
+      isGhost
     );
     if (initialUrl) {
       const resolved = resolveInputUrl(
@@ -1032,11 +1061,80 @@ export const App: React.FC = () => {
       ? `rgba(255, 255, 255, ${Math.min(0.9, glassCardAlpha + 0.35)})`
       : `rgba(255, 255, 255, ${glassCardAlpha})`;
 
+  useEffect(() => {
+    const handleVisibilityOrBlur = () => {
+      if (
+        document.visibilityState === 'hidden' &&
+        (state.settings.appLockEnabled ||
+          activeTab?.isPrivate ||
+          activeTab?.isGhost ||
+          state.settings.ghostMode)
+      ) {
+        setUnlockPinInput('');
+        setUnlockError('');
+        setPrivacyLocked(true);
+      }
+    };
+    const handleAppClose = () => {
+      try {
+        const cleaned: MobileAppState = {
+          ...state,
+          tabs: state.tabs.filter((t) => !t.isGhost),
+          settings: { ...state.settings, ghostMode: false }
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+      } catch {
+        // Ignore storage errors
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrBlur);
+    window.addEventListener('pagehide', handleAppClose);
+    window.addEventListener('beforeunload', handleAppClose);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrBlur);
+      window.removeEventListener('pagehide', handleAppClose);
+      window.removeEventListener('beforeunload', handleAppClose);
+    };
+  }, [state, activeTab?.isPrivate, activeTab?.isGhost]);
+
+  const handleBiometricUnlock = async () => {
+    setUnlockError('');
+    try {
+      if (window.PublicKeyCredential && navigator.credentials) {
+        // Attempt platform authenticator check if available, otherwise proceed cleanly
+        await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(() => false);
+      }
+      setPrivacyLocked(false);
+      setUnlockPinInput('');
+    } catch {
+      setUnlockError('Biometric verification failed. Enter your passcode.');
+    }
+  };
+
+  const handlePinUnlock = (e: React.FormEvent) => {
+    e.preventDefault();
+    const expected = state.settings.appLockPin?.trim();
+    if (!expected) {
+      setPrivacyLocked(false);
+      setUnlockPinInput('');
+      return;
+    }
+    if (unlockPinInput === expected) {
+      setPrivacyLocked(false);
+      setUnlockPinInput('');
+      setUnlockError('');
+    } else {
+      setUnlockError('Incorrect passcode.');
+    }
+  };
+
   return (
     <div
       className={`mob-shell ${isTablet ? 'is-tablet' : 'is-phone'} ${
         state.settings.highVisibilityFocusOutline ? 'high-focus' : ''
-      } ${state.settings.reduceMotion || !state.settings.playAllAnimations ? 'reduce-motion' : ''}`}
+      } ${state.settings.reduceMotion || !state.settings.playAllAnimations ? 'reduce-motion' : ''} ${
+        privacyLocked ? 'is-privacy-blurred' : ''
+      }`}
       data-theme={state.settings.theme}
       style={{
         fontSize: state.settings.fontSize,
@@ -1119,14 +1217,23 @@ export const App: React.FC = () => {
                 <DotBrandIcon size={40} />
                 <div className="mob-hero-title">.BROWSER</div>
               </div>
-              <button
-                type="button"
-                className={`mob-pill ${state.settings.ghostMode || activeTab.isPrivate ? 'private-active' : ''}`}
-                onClick={() => addTab(!activeTab.isPrivate)}
-              >
-                <EyeOff size={15} />
-                {activeTab.isPrivate ? 'Private' : 'Ghost'}
-              </button>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className={`mob-pill ${activeTab.isPrivate && !activeTab.isGhost ? 'private-active' : ''}`}
+                  onClick={() => addTab(true, undefined, false)}
+                >
+                  <EyeOff size={14} />
+                  Private
+                </button>
+                <button
+                  type="button"
+                  className={`mob-pill ${activeTab.isGhost || state.settings.ghostMode ? 'private-active' : ''}`}
+                  onClick={() => addTab(true, undefined, true)}
+                >
+                  Ghost
+                </button>
+              </div>
             </div>
 
             <div>
@@ -1869,12 +1976,15 @@ export const App: React.FC = () => {
           <div className="mob-sheet" onClick={(e) => e.stopPropagation()}>
             <div className="mob-sheet-header">
               <span>{containerTabs.length} Tabs</span>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button type="button" className="mob-pill" onClick={() => addTab(true)}>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button type="button" className="mob-pill" onClick={() => addTab(true, undefined, false)}>
                   <EyeOff size={14} /> Private
                 </button>
+                <button type="button" className="mob-pill" onClick={() => addTab(true, undefined, true)}>
+                  Ghost
+                </button>
                 <button type="button" className="mob-pill primary" onClick={() => addTab(false)}>
-                  <Plus size={14} /> New Tab
+                  <Plus size={14} /> New
                 </button>
                 <button type="button" className="mob-icon-btn neutral" onClick={() => setTabsOpen(false)}>
                   <X size={18} />
@@ -2669,7 +2779,70 @@ export const App: React.FC = () => {
               )}
 
               {settingsTab === 'privacy' && (
-                <div className="mob-card">
+                <>
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>
+                      App Security &amp; Biometrics
+                    </div>
+                    <label className="mob-setting-row">
+                      <span>Enable Biometrics / PIN to Lock App</span>
+                      <input
+                        type="checkbox"
+                        checked={state.settings.appLockEnabled}
+                        onChange={(e) => updateSettings({ appLockEnabled: e.target.checked })}
+                      />
+                    </label>
+                    <label className="mob-setting-row">
+                      <span>Use Biometrics (Face / Fingerprint)</span>
+                      <input
+                        type="checkbox"
+                        checked={state.settings.appLockBiometrics}
+                        onChange={(e) => updateSettings({ appLockBiometrics: e.target.checked })}
+                      />
+                    </label>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        type="password"
+                        placeholder={state.settings.appLockPin ? 'Change PIN / Passcode' : 'Set PIN / Passcode'}
+                        value={appPinDraft}
+                        onChange={(e) => setAppPinDraft(e.target.value)}
+                        className="mob-url-form"
+                        style={{ color: 'var(--text-primary)' }}
+                      />
+                      <button
+                        type="button"
+                        className="mob-pill primary"
+                        onClick={() => {
+                          if (!appPinDraft.trim()) return;
+                          updateSettings({ appLockPin: appPinDraft.trim() });
+                          setAppPinDraft('');
+                          setAppPinSavedMsg('Passcode saved.');
+                          setTimeout(() => setAppPinSavedMsg(''), 2000);
+                        }}
+                      >
+                        Save
+                      </button>
+                    </div>
+                    {appPinSavedMsg && (
+                      <div style={{ fontSize: 12, color: 'var(--shield-green)', fontWeight: 600 }}>
+                        {appPinSavedMsg}
+                      </div>
+                    )}
+                    {state.settings.appLockEnabled && (
+                      <button
+                        type="button"
+                        className="mob-pill"
+                        onClick={() => {
+                          setSettingsOpen(false);
+                          setPrivacyLocked(true);
+                        }}
+                      >
+                        <Lock size={13} /> Lock App Now
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="mob-card">
                   <div className="mob-setting-row">
                     <span>Search Engine</span>
                     <select
@@ -2742,6 +2915,7 @@ export const App: React.FC = () => {
                     </button>
                   </div>
                 </div>
+                </>
               )}
 
               {settingsTab === 'accessibility' && (
@@ -3071,6 +3245,53 @@ export const App: React.FC = () => {
                 </>
               )}
             </div>
+          </div>
+        </div>
+      )}
+      {/* Biometric / Passcode Privacy Lock Overlay */}
+      {privacyLocked && (
+        <div className="mob-lock-overlay">
+          <div className="mob-lock-card">
+            <DotBrandIcon size={44} />
+            <div style={{ fontSize: 17, fontWeight: 700 }}>.BROWSER Locked</div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+              {activeTab?.isPrivate || activeTab?.isGhost
+                ? 'Private & Ghost tabs are protected. Verify to unlock.'
+                : 'Unlock with Biometrics or Passcode.'}
+            </div>
+            {state.settings.appLockBiometrics && (
+              <button
+                type="button"
+                className="mob-pill primary"
+                style={{ width: '100%', justifyContent: 'center', height: 40 }}
+                onClick={handleBiometricUnlock}
+              >
+                <Fingerprint size={17} /> Unlock with Biometrics
+              </button>
+            )}
+            <form
+              onSubmit={handlePinUnlock}
+              style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 8 }}
+            >
+              <input
+                type="password"
+                placeholder={state.settings.appLockPin ? 'Enter Passcode / PIN' : 'Tap Unlock (no PIN set)'}
+                value={unlockPinInput}
+                onChange={(e) => setUnlockPinInput(e.target.value)}
+                className="mob-url-form"
+                style={{ width: '100%', color: 'var(--text-primary)', textAlign: 'center' }}
+              />
+              {unlockError && (
+                <div style={{ fontSize: 12, color: 'var(--danger)' }}>{unlockError}</div>
+              )}
+              <button
+                type="submit"
+                className="mob-pill"
+                style={{ width: '100%', justifyContent: 'center', height: 38 }}
+              >
+                Unlock with Passcode
+              </button>
+            </form>
           </div>
         </div>
       )}

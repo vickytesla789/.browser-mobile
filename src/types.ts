@@ -15,6 +15,7 @@ export interface MobileTab {
   isStartPage: boolean;
   isPinned: boolean;
   isPrivate: boolean;
+  isGhost?: boolean;
   isMuted: boolean;
   isDesktopSite: boolean;
   hideDistractions: boolean;
@@ -122,6 +123,9 @@ export interface MobileSettings {
   trackerBlocking: boolean;
   playAllAnimations: boolean;
   ghostMode: boolean;
+  appLockEnabled: boolean;
+  appLockBiometrics: boolean;
+  appLockPin: string;
   spotlightEnabled: boolean;
   sessionRestore: boolean;
   hideToolbar: boolean;
