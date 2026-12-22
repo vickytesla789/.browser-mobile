@@ -164,9 +164,10 @@ export interface MobileSettings {
 }
 
 export interface MobileUpdateStatus {
-  phase: 'idle' | 'checking' | 'available' | 'up-to-date' | 'error';
+  phase: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'up-to-date' | 'error';
   currentVersion: string;
   latestVersion?: string;
+  progressPercent?: number;
   downloadUrl?: string;
   checkedAt?: number;
   error?: string;

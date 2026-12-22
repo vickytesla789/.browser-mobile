@@ -12,7 +12,12 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.Settings;
 import android.view.MotionEvent;
+import androidx.core.content.FileProvider;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -88,6 +93,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private WebView pageWebView;
+    private File pendingUpdateApkFile;
     private Magnifier selectionMagnifier;
     private boolean hasActiveTextSelection = false;
     private boolean adGhostEnabled = true;
@@ -546,6 +552,148 @@ public class MainActivity extends BridgeActivity {
                     pageWebView.evaluateJavascript("window.getSelection && window.getSelection().removeAllRanges();", null);
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void downloadAndInstallUpdate(String apkUrl) {
+            if (apkUrl == null || apkUrl.trim().isEmpty()) return;
+            new Thread(() -> {
+                try {
+                    File updatesDir = new File(getCacheDir(), "updates");
+                    if (!updatesDir.exists()) updatesDir.mkdirs();
+                    File outFile = new File(updatesDir, "dot-browser-update.apk");
+
+                    String currentUrl = apkUrl;
+                    HttpURLConnection conn = null;
+                    for (int redirects = 0; redirects < 6; redirects++) {
+                        conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(15000);
+                        conn.setReadTimeout(30000);
+                        conn.setRequestProperty("User-Agent", MOBILE_UA);
+                        int code = conn.getResponseCode();
+                        if (code == HttpURLConnection.HTTP_MOVED_TEMP || code == HttpURLConnection.HTTP_MOVED_PERM || code == 307 || code == 308) {
+                            String loc = conn.getHeaderField("Location");
+                            conn.disconnect();
+                            if (loc == null) break;
+                            currentUrl = loc;
+                        } else {
+                            break;
+                        }
+                    }
+                    if (conn == null) throw new Exception("Connection failed");
+                    long total = conn.getContentLengthLong();
+                    InputStream in = conn.getInputStream();
+                    FileOutputStream out = new FileOutputStream(outFile);
+                    byte[] buf = new byte[16384];
+                    long downloaded = 0;
+                    int lastPct = -1;
+                    int len;
+                    while ((len = in.read(buf)) != -1) {
+                        out.write(buf, 0, len);
+                        downloaded += len;
+                        if (total > 0) {
+                            int pct = (int) Math.min(100, (downloaded * 100L) / total);
+                            if (pct != lastPct && (pct == 100 || pct - lastPct >= 3)) {
+                                lastPct = pct;
+                                int emitPct = pct;
+                                runOnUiThread(() -> getBridge().getWebView().evaluateJavascript(
+                                    "window.__onAndroidUpdateProgress && window.__onAndroidUpdateProgress(" + emitPct + ");",
+                                    null
+                                ));
+                            }
+                        }
+                    }
+                    out.flush();
+                    out.close();
+                    in.close();
+                    conn.disconnect();
+
+                    pendingUpdateApkFile = outFile;
+                    runOnUiThread(() -> {
+                        getBridge().getWebView().evaluateJavascript(
+                            "window.__onAndroidUpdateReady && window.__onAndroidUpdateReady();",
+                            null
+                        );
+                        installDownloadedUpdate();
+                    });
+                } catch (Throwable e) {
+                    String safeErr = JSONObject.quote(e.getMessage() != null ? e.getMessage() : "Update download failed");
+                    runOnUiThread(() -> getBridge().getWebView().evaluateJavascript(
+                        "window.__onAndroidUpdateError && window.__onAndroidUpdateError(" + safeErr + ");",
+                        null
+                    ));
+                }
+            }).start();
+        }
+
+        @JavascriptInterface
+        public void installDownloadedUpdate() {
+            runOnUiThread(() -> {
+                try {
+                    if (pendingUpdateApkFile == null || !pendingUpdateApkFile.exists()) return;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+                        Intent permIntent = new Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName())
+                        );
+                        startActivity(permIntent);
+                        return;
+                    }
+                    Uri apkUri = FileProvider.getUriForFile(
+                        MainActivity.this,
+                        getPackageName() + ".fileprovider",
+                        pendingUpdateApkFile
+                    );
+                    Intent intent = new Intent(Intent.ACTION_VIEW);
+                    intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Throwable e) {
+                    String safeErr = JSONObject.quote(e.getMessage() != null ? e.getMessage() : "Install failed");
+                    getBridge().getWebView().evaluateJavascript(
+                        "window.__onAndroidUpdateError && window.__onAndroidUpdateError(" + safeErr + ");",
+                        null
+                    );
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void checkChromiumVersion() {
+            final String current = getChromiumVersion();
+            new Thread(() -> {
+                try {
+                    URL url = new URL("https://versionhistory.googleapis.com/v1/chrome/platforms/android/channels/stable/versions?pageSize=1");
+                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                    conn.setConnectTimeout(4000);
+                    conn.setReadTimeout(4000);
+                    BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = reader.readLine()) != null) sb.append(line);
+                    reader.close();
+                    JSONObject root = new JSONObject(sb.toString());
+                    JSONArray versions = root.optJSONArray("versions");
+                    String latest = current;
+                    if (versions != null && versions.length() > 0) {
+                        latest = versions.getJSONObject(0).optString("version", current);
+                    }
+                    String safeCurrent = JSONObject.quote(current);
+                    String safeLatest = JSONObject.quote(latest);
+                    runOnUiThread(() -> getBridge().getWebView().evaluateJavascript(
+                        "window.__onAndroidChromiumCheck && window.__onAndroidChromiumCheck({current:" + safeCurrent + ",latest:" + safeLatest + "});",
+                        null
+                    ));
+                } catch (Throwable e) {
+                    String safeCurrent = JSONObject.quote(current);
+                    String safeErr = JSONObject.quote(e.getMessage() != null ? e.getMessage() : "Network error");
+                    runOnUiThread(() -> getBridge().getWebView().evaluateJavascript(
+                        "window.__onAndroidChromiumCheck && window.__onAndroidChromiumCheck({current:" + safeCurrent + ",error:" + safeErr + "});",
+                        null
+                    ));
+                }
+            }).start();
         }
 
         @JavascriptInterface

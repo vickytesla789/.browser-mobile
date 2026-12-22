@@ -51,7 +51,7 @@ import {
   SearchEngineId
 } from './types';
 
-const APP_VERSION = '2.0.3';
+const APP_VERSION = '3.0.0';
 
 interface DotAndroidNativeBridge {
   loadUrl: (url: string) => void;
@@ -77,6 +77,9 @@ interface DotAndroidNativeBridge {
   copyToClipboard: (text: string) => void;
   shareContent: (title: string, text: string) => void;
   clearSelection: () => void;
+  downloadAndInstallUpdate: (apkUrl: string) => void;
+  installDownloadedUpdate: () => void;
+  checkChromiumVersion: () => void;
   getChromiumVersion: () => string;
 }
 
@@ -385,6 +388,8 @@ export const App: React.FC = () => {
   } | null>(null);
   const [selectionMenuExpanded, setSelectionMenuExpanded] = useState(false);
   const [nativeChromiumVersion] = useState<string>(() => getAndroidBridge()?.getChromiumVersion() || '');
+  const [chromiumCheckMsg, setChromiumCheckMsg] = useState('');
+  const [chromiumCheckBusy, setChromiumCheckBusy] = useState(false);
   const viewportHostRef = useRef<HTMLDivElement | null>(null);
   const androidBridge = getAndroidBridge();
   const [privacyLocked, setPrivacyLocked] = useState<boolean>(() => {
@@ -1386,6 +1391,41 @@ export const App: React.FC = () => {
       __onAndroidSuggestions?: (q: string, list: string[]) => void;
       __onAndroidLoadProgress?: (progress: number) => void;
       __onAndroidSelection?: (sel: { kind: 'text' | 'image' | 'element'; text: string; mediaUrl: string }) => void;
+      __onAndroidChromiumCheck?: (res: { current: string; latest?: string; error?: string }) => void;
+      __onAndroidUpdateProgress?: (percent: number) => void;
+      __onAndroidUpdateReady?: () => void;
+      __onAndroidUpdateError?: (err: string) => void;
+    };
+    winSug.__onAndroidUpdateProgress = (pct) => {
+      setUpdateStatus((prev) => ({
+        ...prev,
+        phase: 'downloading',
+        progressPercent: pct
+      }));
+    };
+    winSug.__onAndroidUpdateReady = () => {
+      setUpdateStatus((prev) => ({
+        ...prev,
+        phase: 'downloaded',
+        progressPercent: 100
+      }));
+    };
+    winSug.__onAndroidUpdateError = (err) => {
+      setUpdateStatus((prev) => ({
+        ...prev,
+        phase: 'error',
+        error: err || 'Update failed'
+      }));
+    };
+    winSug.__onAndroidChromiumCheck = (res) => {
+      setChromiumCheckBusy(false);
+      if (res.error) {
+        setChromiumCheckMsg(`Check failed: ${res.error}`);
+      } else if (res.latest && res.latest !== res.current) {
+        setChromiumCheckMsg(`Newer Android WebView available on Play Store: Chromium ${res.latest} (Installed: ${res.current})`);
+      } else {
+        setChromiumCheckMsg(`Chromium ${res.current} is up to date`);
+      }
     };
     winSug.__onAndroidSuggestions = (_q, list) => {
       if (Array.isArray(list)) {
@@ -1413,6 +1453,10 @@ export const App: React.FC = () => {
       delete winSug.__onAndroidSuggestions;
       delete winSug.__onAndroidLoadProgress;
       delete winSug.__onAndroidSelection;
+      delete winSug.__onAndroidChromiumCheck;
+      delete winSug.__onAndroidUpdateProgress;
+      delete winSug.__onAndroidUpdateReady;
+      delete winSug.__onAndroidUpdateError;
     };
   }, []);
 
@@ -3965,10 +4009,14 @@ export const App: React.FC = () => {
                           <div style={{ fontSize: 13.5, fontWeight: 600 }}>
                             {updateStatus.phase === 'checking'
                               ? 'Checking for updates...'
+                              : updateStatus.phase === 'downloading'
+                              ? `Updating .BROWSER (${updateStatus.progressPercent ?? 0}%)`
+                              : updateStatus.phase === 'downloaded'
+                              ? `Ready to install v${updateStatus.latestVersion}`
                               : updateStatus.phase === 'available'
                               ? `Update available: v${updateStatus.latestVersion}`
                               : updateStatus.phase === 'error'
-                              ? `Update check failed (${updateStatus.error})`
+                              ? `Update failed (${updateStatus.error})`
                               : '.BROWSER is up to date'}
                           </div>
                           <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
@@ -3982,18 +4030,34 @@ export const App: React.FC = () => {
                         </div>
                       </div>
 
-                      {updateStatus.phase === 'available' && updateStatus.downloadUrl ? (
+                      {updateStatus.phase === 'downloaded' ? (
+                        <button
+                          type="button"
+                          className="mob-pill primary"
+                          onClick={() => androidBridge?.installDownloadedUpdate()}
+                        >
+                          Install Update
+                        </button>
+                      ) : updateStatus.phase === 'available' && updateStatus.downloadUrl ? (
                         <button
                           type="button"
                           className="mob-pill primary"
                           onClick={() => {
-                            startDownload(`BROWSER-Mobile-${updateStatus.latestVersion}.apk`, updateStatus.downloadUrl!);
-                            window.open(updateStatus.downloadUrl, '_blank', 'noopener,noreferrer');
+                            if (androidBridge && updateStatus.downloadUrl?.toLowerCase().endsWith('.apk')) {
+                              setUpdateStatus((prev) => ({
+                                ...prev,
+                                phase: 'downloading',
+                                progressPercent: 0
+                              }));
+                              androidBridge.downloadAndInstallUpdate(updateStatus.downloadUrl);
+                            } else {
+                              window.open(updateStatus.downloadUrl, '_blank', 'noopener,noreferrer');
+                            }
                           }}
                         >
-                          Download APK
+                          Update Now
                         </button>
-                      ) : (
+                      ) : updateStatus.phase === 'downloading' ? null : (
                         <button
                           type="button"
                           className="mob-pill primary"
@@ -4004,6 +4068,28 @@ export const App: React.FC = () => {
                         </button>
                       )}
                     </div>
+
+                    {updateStatus.phase === 'downloading' && (
+                      <div
+                        style={{
+                          width: '100%',
+                          height: 6,
+                          borderRadius: 999,
+                          background: 'var(--bg-input)',
+                          overflow: 'hidden'
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: `${updateStatus.progressPercent ?? 0}%`,
+                            height: '100%',
+                            background: 'var(--accent)',
+                            borderRadius: 999,
+                            transition: 'width 0.25s ease'
+                          }}
+                        />
+                      </div>
+                    )}
 
                     <div style={{ height: 1, background: 'var(--border-subtle)' }} />
 
@@ -4064,6 +4150,42 @@ export const App: React.FC = () => {
                   <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', padding: '0 4px', display: 'flex', flexDirection: 'column', gap: 3 }}>
                     <div>This browser is made possible by open source software.</div>
                     <div>Zetelium • Author: vicky • © 2026 Zetelium. All rights reserved.</div>
+                  </div>
+
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                      <div>
+                        <div style={{ fontSize: 13.5, fontWeight: 700 }}>Chromium Engine</div>
+                        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                          Installed: Chromium {nativeChromiumVersion || 'Android System WebView'}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                          Auto-updates via Google Play (Android System WebView)
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="mob-pill"
+                        disabled={chromiumCheckBusy}
+                        onClick={() => {
+                          setChromiumCheckBusy(true);
+                          setChromiumCheckMsg('Checking Chromium version...');
+                          if (androidBridge) {
+                            androidBridge.checkChromiumVersion();
+                          } else {
+                            setChromiumCheckBusy(false);
+                            setChromiumCheckMsg('Chromium check runs on Android device.');
+                          }
+                        }}
+                      >
+                        {chromiumCheckBusy ? 'Checking...' : 'Check Chromium Version'}
+                      </button>
+                    </div>
+                    {chromiumCheckMsg && (
+                      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent)' }}>
+                        {chromiumCheckMsg}
+                      </div>
+                    )}
                   </div>
 
                   <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
