@@ -18,6 +18,7 @@ import android.os.CancellationSignal;
 import android.os.Environment;
 import android.provider.Settings;
 import android.view.MotionEvent;
+import android.view.WindowManager;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
@@ -106,6 +107,8 @@ public class MainActivity extends BridgeActivity {
     private boolean ytAdBlockEnabled = true;
     private boolean trackerBlocking = true;
     private boolean reducePrivacyForSite = false;
+    private boolean privacyLockRequired = false;
+    private boolean isAuthenticatingBiometric = false;
     private boolean edgeSwipeBackEnabled = true;
     private float edgeSwipeStartX = 0f;
     private float edgeSwipeStartY = 0f;
@@ -384,6 +387,34 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        if (privacyLockRequired && !isAuthenticatingBiometric) {
+            if (pageWebView != null) {
+                pageWebView.setVisibility(View.GONE);
+            }
+            getBridge().getWebView().evaluateJavascript(
+                "window.__onAndroidAppMinimized && window.__onAndroidAppMinimized();",
+                null
+            );
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (privacyLockRequired && !isAuthenticatingBiometric) {
+            if (pageWebView != null) {
+                pageWebView.setVisibility(View.GONE);
+            }
+            getBridge().getWebView().evaluateJavascript(
+                "window.__onAndroidAppMinimized && window.__onAndroidAppMinimized();",
+                null
+            );
+        }
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_DEVICE_CREDENTIAL) {
@@ -394,6 +425,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void emitBiometricResult(boolean success, String errorMessage) {
+        isAuthenticatingBiometric = false;
         runOnUiThread(() -> {
             String safeErr = JSONObject.quote(errorMessage != null ? errorMessage : "");
             getBridge().getWebView().evaluateJavascript(
@@ -796,6 +828,18 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void setPrivacyLockRequired(boolean required) {
+            privacyLockRequired = required;
+            runOnUiThread(() -> {
+                if (required) {
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                } else {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                }
+            });
+        }
+
+        @JavascriptInterface
         public String getDeviceSecurityStatus() {
             try {
                 KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
@@ -832,6 +876,7 @@ public class MainActivity extends BridgeActivity {
                         emitBiometricResult(false, "No screen lock or biometrics configured in Android Settings.");
                         return;
                     }
+                    isAuthenticatingBiometric = true;
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         BiometricPrompt.Builder builder = new BiometricPrompt.Builder(MainActivity.this)
                             .setTitle("Unlock .BROWSER")

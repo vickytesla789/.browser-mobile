@@ -51,7 +51,7 @@ import {
   SearchEngineId
 } from './types';
 
-const APP_VERSION = '3.0.3';
+const APP_VERSION = '3.0.4';
 
 interface DotAndroidNativeBridge {
   loadUrl: (url: string) => void;
@@ -82,6 +82,7 @@ interface DotAndroidNativeBridge {
   checkChromiumVersion: () => void;
   getChromiumVersion: () => string;
   setEdgeSwipeBack: (enabled: boolean) => void;
+  setPrivacyLockRequired: (required: boolean) => void;
   authenticateBiometric: () => void;
   getDeviceSecurityStatus: () => string;
 }
@@ -1334,6 +1335,23 @@ export const App: React.FC = () => {
     );
     const timeoutMins = Math.max(0, state.settings.appLockTimeoutMinutes ?? 0);
 
+    const lockScreenNow = () => {
+      setUnlockPinInput('');
+      setUnlockError('');
+      setPrivacyLocked(true);
+    };
+
+    const win = window as unknown as {
+      __onAndroidAppMinimized?: () => void;
+    };
+    win.__onAndroidAppMinimized = () => {
+      if (!needsLock) return;
+      if (timeoutMins > 0) {
+        lastBackgroundAtRef.current = Date.now();
+      }
+      lockScreenNow();
+    };
+
     const handleVisibilityOrBlur = () => {
       if (!needsLock) {
         lastBackgroundAtRef.current = null;
@@ -1341,20 +1359,17 @@ export const App: React.FC = () => {
       }
       if (document.visibilityState === 'hidden') {
         if (timeoutMins === 0) {
-          setUnlockPinInput('');
-          setUnlockError('');
-          setPrivacyLocked(true);
+          lockScreenNow();
         } else {
           lastBackgroundAtRef.current = Date.now();
+          lockScreenNow();
         }
       } else if (document.visibilityState === 'visible') {
-        if (lastBackgroundAtRef.current !== null) {
+        if (timeoutMins > 0 && lastBackgroundAtRef.current !== null) {
           const elapsed = Date.now() - lastBackgroundAtRef.current;
           lastBackgroundAtRef.current = null;
-          if (elapsed >= timeoutMins * 60_000) {
-            setUnlockPinInput('');
-            setUnlockError('');
-            setPrivacyLocked(true);
+          if (elapsed < timeoutMins * 60_000) {
+            setPrivacyLocked(false);
           }
         }
       }
@@ -1382,6 +1397,7 @@ export const App: React.FC = () => {
     window.addEventListener('pagehide', handleAppClose);
     window.addEventListener('beforeunload', handleAppClose);
     return () => {
+      delete win.__onAndroidAppMinimized;
       document.removeEventListener('visibilitychange', handleVisibilityOrBlur);
       window.removeEventListener('pagehide', handleAppClose);
       window.removeEventListener('beforeunload', handleAppClose);
@@ -1584,6 +1600,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!androidBridge) return;
     androidBridge.setEdgeSwipeBack(state.settings.edgeSwipeBack ?? true);
+    const needsLock = Boolean(
+      state.settings.appLockEnabled ||
+        activeTab?.isPrivate ||
+        activeTab?.isGhost ||
+        state.settings.ghostMode
+    );
+    androidBridge.setPrivacyLockRequired(needsLock);
     try {
       const parsed = JSON.parse(androidBridge.getDeviceSecurityStatus());
       setDeviceSecurityStatus({
@@ -1593,7 +1616,15 @@ export const App: React.FC = () => {
     } catch {
       // Ignore bridge parse error
     }
-  }, [androidBridge, state.settings.edgeSwipeBack, settingsOpen]);
+  }, [
+    androidBridge,
+    state.settings.edgeSwipeBack,
+    state.settings.appLockEnabled,
+    activeTab?.isPrivate,
+    activeTab?.isGhost,
+    state.settings.ghostMode,
+    settingsOpen
+  ]);
 
   useEffect(() => {
     const win = window as unknown as {
@@ -3717,7 +3748,12 @@ export const App: React.FC = () => {
                       <input
                         type="checkbox"
                         checked={state.settings.appLockBiometrics}
-                        onChange={(e) => updateSettings({ appLockBiometrics: e.target.checked })}
+                        onChange={(e) =>
+                          updateSettings({
+                            appLockBiometrics: e.target.checked,
+                            ...(e.target.checked ? { appLockEnabled: true } : {})
+                          })
+                        }
                       />
                     </label>
                     <div style={{ display: 'flex', gap: 8 }}>
