@@ -30,6 +30,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -321,6 +326,35 @@ public class MainActivity extends BridgeActivity {
                     pageWebView.reload();
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void fetchSuggestions(String query) {
+            if (query == null || query.trim().isEmpty()) return;
+            new Thread(() -> {
+                try {
+                    String encoded = URLEncoder.encode(query.trim(), "UTF-8");
+                    URL url = new URL("https://suggestqueries.google.com/complete/search?client=firefox&q=" + encoded);
+                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                    conn.setConnectTimeout(3000);
+                    conn.setReadTimeout(3000);
+                    conn.setRequestProperty("User-Agent", MOBILE_UA);
+                    BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = reader.readLine()) != null) sb.append(line);
+                    reader.close();
+                    JSONArray root = new JSONArray(sb.toString());
+                    JSONArray list = root.optJSONArray(1);
+                    String safeQuery = JSONObject.quote(query.trim());
+                    String safeArr = list != null ? list.toString() : "[]";
+                    runOnUiThread(() -> getBridge().getWebView().evaluateJavascript(
+                        "window.__onAndroidSuggestions && window.__onAndroidSuggestions(" + safeQuery + "," + safeArr + ");",
+                        null
+                    ));
+                } catch (Throwable ignored) {
+                }
+            }).start();
         }
 
         @JavascriptInterface

@@ -49,7 +49,7 @@ import {
   SearchEngineId
 } from './types';
 
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.0.2';
 
 interface DotAndroidNativeBridge {
   loadUrl: (url: string) => void;
@@ -70,6 +70,7 @@ interface DotAndroidNativeBridge {
   setHiddenSelectors: (selectorsJson: string) => void;
   findOnPage: (query: string) => void;
   findNext: (forward: boolean) => void;
+  fetchSuggestions: (query: string) => void;
   getChromiumVersion: () => string;
 }
 
@@ -348,6 +349,8 @@ export const App: React.FC = () => {
   const [pendingHiddenZones, setPendingHiddenZones] = useState<string[]>([]);
   const [nativeCanGoBack, setNativeCanGoBack] = useState(false);
   const [nativeCanGoForward, setNativeCanGoForward] = useState(false);
+  const [urlFocused, setUrlFocused] = useState(false);
+  const [webSuggestions, setWebSuggestions] = useState<string[]>([]);
   const [nativeChromiumVersion] = useState<string>(() => getAndroidBridge()?.getChromiumVersion() || '');
   const viewportHostRef = useRef<HTMLDivElement | null>(null);
   const androidBridge = getAndroidBridge();
@@ -422,6 +425,35 @@ export const App: React.FC = () => {
     }, 3500);
     return () => clearTimeout(t);
   }, []);
+
+  const urlSuggestions = useMemo(() => {
+    const q = urlInput.trim().toLowerCase();
+    if (!q) return [];
+    const localPool = [
+      ...state.bookmarks.map((b) => ({ title: b.title, target: b.url, isWeb: false })),
+      ...state.history.map((h) => ({ title: h.title, target: h.url, isWeb: false }))
+    ];
+    const seen = new Set<string>();
+    const merged: Array<{ title: string; target: string; isWeb: boolean }> = [];
+    for (const item of localPool) {
+      if (
+        !seen.has(item.target) &&
+        (item.title.toLowerCase().includes(q) || item.target.toLowerCase().includes(q))
+      ) {
+        seen.add(item.target);
+        merged.push(item);
+      }
+      if (merged.length >= 4) break;
+    }
+    for (const s of webSuggestions) {
+      if (!seen.has(s.toLowerCase())) {
+        seen.add(s.toLowerCase());
+        merged.push({ title: s, target: s, isWeb: true });
+      }
+      if (merged.length >= 7) break;
+    }
+    return merged;
+  }, [urlInput, state.bookmarks, state.history, webSuggestions]);
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
@@ -909,15 +941,24 @@ export const App: React.FC = () => {
       ...state.history.map((h) => ({ title: h.title, url: h.url }))
     ];
     const seen = new Set<string>();
-    return pool
+    const list = pool
       .filter((item) => {
         if (seen.has(item.url)) return false;
         seen.add(item.url);
         if (!q) return true;
         return item.title.toLowerCase().includes(q) || item.url.toLowerCase().includes(q);
       })
-      .slice(0, 6);
-  }, [spotlightQuery, state.bookmarks, state.history]);
+      .slice(0, 5);
+    if (q) {
+      for (const s of webSuggestions) {
+        if (!seen.has(s.toLowerCase()) && list.length < 8) {
+          seen.add(s.toLowerCase());
+          list.push({ title: s, url: s });
+        }
+      }
+    }
+    return list;
+  }, [spotlightQuery, state.bookmarks, state.history, webSuggestions]);
 
   const canGoBack = Boolean(activeTab && activeTab.historyIndex > 0);
   const canGoForward = Boolean(
@@ -958,7 +999,50 @@ export const App: React.FC = () => {
   const hasHiddenItems = Boolean(!activeTab?.isStartPage && activeHiddenZones.length > 0);
 
   const chromeBar = !state.settings.hideToolbar && (
-    <div className={`mob-chrome ${state.settings.barPosition}`}>
+    <div className={`mob-chrome ${state.settings.barPosition}`} style={{ position: 'relative' }}>
+      {urlFocused && urlSuggestions.length > 0 && (
+        <div
+          style={{
+            position: 'absolute',
+            left: 12,
+            right: 12,
+            ...(state.settings.barPosition === 'bottom'
+              ? { bottom: '100%', marginBottom: 6 }
+              : { top: '100%', marginTop: 6 }),
+            zIndex: 60,
+            background: 'var(--bg-elevated)',
+            border: '1px solid var(--border-subtle)',
+            borderRadius: 16,
+            boxShadow: '0 12px 32px rgba(0,0,0,0.45)',
+            overflow: 'hidden'
+          }}
+        >
+          {urlSuggestions.map((item) => (
+            <button
+              key={item.target}
+              type="button"
+              className="safari-menu-row"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setUrlFocused(false);
+                navigateActiveTab(item.target);
+              }}
+            >
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                <Search size={14} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {item.title}
+                </span>
+              </span>
+              {!item.isWeb && (
+                <span style={{ fontSize: 11, color: 'var(--text-secondary)', flexShrink: 0 }}>
+                  {hostLabel(item.target)}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="mob-search-row">
         <button
           type="button"
@@ -996,6 +1080,8 @@ export const App: React.FC = () => {
             type="text"
             className="mob-url-input"
             value={urlInput}
+            onFocus={() => setUrlFocused(true)}
+            onBlur={() => setTimeout(() => setUrlFocused(false), 160)}
             onChange={(e) => setUrlInput(e.target.value)}
             placeholder="Search or enter website"
             inputMode="url"
@@ -1224,11 +1310,35 @@ export const App: React.FC = () => {
     win.__onAndroidDownload = (filename, url) => {
       startDownload(filename || 'download', url || '');
     };
+    const winSug = window as unknown as {
+      __onAndroidSuggestions?: (q: string, list: string[]) => void;
+    };
+    winSug.__onAndroidSuggestions = (_q, list) => {
+      if (Array.isArray(list)) {
+        setWebSuggestions(list.filter((s): s is string => typeof s === 'string').slice(0, 6));
+      }
+    };
     return () => {
       delete win.__onAndroidPageEvent;
       delete win.__onAndroidDownload;
+      delete winSug.__onAndroidSuggestions;
     };
   }, []);
+
+  useEffect(() => {
+    const activeQuery = spotlightOpen ? spotlightQuery : urlFocused ? urlInput : '';
+    const trimmed = activeQuery.trim();
+    if (!trimmed || /^https?:\/\//i.test(trimmed)) {
+      setWebSuggestions([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (androidBridge) {
+        androidBridge.fetchSuggestions(trimmed);
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [androidBridge, spotlightOpen, spotlightQuery, urlFocused, urlInput]);
 
   const hasAnyModalOverlay =
     tabsOpen ||
@@ -1243,7 +1353,8 @@ export const App: React.FC = () => {
     privacyLocked ||
     addFavoriteOpen ||
     Boolean(favoriteActionTargetId) ||
-    distractionSelectMode;
+    distractionSelectMode ||
+    (urlFocused && urlSuggestions.length > 0);
 
   useEffect(() => {
     if (!androidBridge) return;
