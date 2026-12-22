@@ -137,6 +137,8 @@ export interface MobileSettings {
   appLockEnabled: boolean;
   appLockBiometrics: boolean;
   appLockPin: string;
+  appLockTimeoutMinutes: number;
+  edgeSwipeBack: boolean;
   spotlightEnabled: boolean;
   showFavoritesOnHome: boolean;
   showRecentsOnHome: boolean;

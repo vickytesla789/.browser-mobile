@@ -1,6 +1,7 @@
 package com.retinax.browser.mobile;
 
 import android.app.DownloadManager;
+import android.app.KeyguardManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -8,12 +9,17 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.hardware.biometrics.BiometricManager;
+import android.hardware.biometrics.BiometricPrompt;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Environment;
 import android.provider.Settings;
 import android.view.MotionEvent;
+import androidx.activity.OnBackPressedCallback;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -100,6 +106,12 @@ public class MainActivity extends BridgeActivity {
     private boolean ytAdBlockEnabled = true;
     private boolean trackerBlocking = true;
     private boolean reducePrivacyForSite = false;
+    private boolean edgeSwipeBackEnabled = true;
+    private float edgeSwipeStartX = 0f;
+    private float edgeSwipeStartY = 0f;
+    private boolean edgeSwipeTracking = false;
+    private OnBackPressedCallback backPressedCallback;
+    private static final int REQ_DEVICE_CREDENTIAL = 9102;
     private String hiddenSelectorsJson = "[]";
 
     @Override
@@ -218,23 +230,51 @@ public class MainActivity extends BridgeActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 selectionMagnifier = new Magnifier(pageWebView);
-                pageWebView.setOnTouchListener((v, event) -> {
-                    if (selectionMagnifier != null && hasActiveTextSelection) {
-                        int action = event.getActionMasked();
-                        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_DOWN) {
-                            selectionMagnifier.show(event.getX(), Math.max(0f, event.getY() - 60f));
-                        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                            selectionMagnifier.dismiss();
-                        }
-                    } else if (selectionMagnifier != null) {
-                        selectionMagnifier.dismiss();
-                    }
-                    return false;
-                });
             } catch (Throwable ignored) {
                 selectionMagnifier = null;
             }
         }
+
+        pageWebView.setOnTouchListener((v, event) -> {
+            float density = getResources().getDisplayMetrics().density;
+            int action = event.getActionMasked();
+
+            if (selectionMagnifier != null && hasActiveTextSelection && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_DOWN) {
+                    selectionMagnifier.show(event.getX(), Math.max(0f, event.getY() - 60f));
+                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    selectionMagnifier.dismiss();
+                }
+            } else if (selectionMagnifier != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                selectionMagnifier.dismiss();
+            }
+
+            if (edgeSwipeBackEnabled && !hasActiveTextSelection) {
+                if (action == MotionEvent.ACTION_DOWN && event.getX() <= 32f * density) {
+                    edgeSwipeTracking = true;
+                    edgeSwipeStartX = event.getX();
+                    edgeSwipeStartY = event.getY();
+                } else if (action == MotionEvent.ACTION_UP && edgeSwipeTracking) {
+                    edgeSwipeTracking = false;
+                    float dx = event.getX() - edgeSwipeStartX;
+                    float dy = Math.abs(event.getY() - edgeSwipeStartY);
+                    if (dx > 68f * density && dy < 56f * density) {
+                        if (pageWebView != null && pageWebView.canGoBack()) {
+                            pageWebView.goBack();
+                        } else {
+                            getBridge().getWebView().evaluateJavascript(
+                                "window.__handleAndroidBack && window.__handleAndroidBack();",
+                                null
+                            );
+                        }
+                        return true;
+                    }
+                } else if (action == MotionEvent.ACTION_CANCEL) {
+                    edgeSwipeTracking = false;
+                }
+            }
+            return false;
+        });
 
         pageWebView.setDownloadListener(new DownloadListener() {
             @Override
@@ -271,6 +311,24 @@ public class MainActivity extends BridgeActivity {
             );
             parent.addView(pageWebView, lp);
         }
+
+        backPressedCallback = new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (pageWebView != null && pageWebView.getVisibility() == View.VISIBLE && pageWebView.canGoBack()) {
+                    pageWebView.goBack();
+                    return;
+                }
+                getBridge().getWebView().evaluateJavascript(
+                    "(function(){ return Boolean(window.__handleAndroidBack && window.__handleAndroidBack()); })()",
+                    val -> {
+                        if ("true".equals(val)) return;
+                        runOnUiThread(() -> moveTaskToBack(true));
+                    }
+                );
+            }
+        };
+        getOnBackPressedDispatcher().addCallback(this, backPressedCallback);
     }
 
     private void emitPageEvent(String type, String url, String title, boolean canGoBack, boolean canGoForward) {
@@ -326,9 +384,30 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_DEVICE_CREDENTIAL) {
+            boolean ok = resultCode == RESULT_OK;
+            String err = ok ? "" : "Device verification cancelled.";
+            emitBiometricResult(ok, err);
+        }
+    }
+
+    private void emitBiometricResult(boolean success, String errorMessage) {
+        runOnUiThread(() -> {
+            String safeErr = JSONObject.quote(errorMessage != null ? errorMessage : "");
+            getBridge().getWebView().evaluateJavascript(
+                "window.__onAndroidBiometricResult && window.__onAndroidBiometricResult(" + (success ? "true" : "false") + "," + safeErr + ");",
+                null
+            );
+        });
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (pageWebView != null && pageWebView.getVisibility() == View.VISIBLE && pageWebView.canGoBack()) {
-            pageWebView.goBack();
+        if (backPressedCallback != null && backPressedCallback.isEnabled()) {
+            backPressedCallback.handleOnBackPressed();
             return;
         }
         super.onBackPressed();
@@ -709,6 +788,99 @@ public class MainActivity extends BridgeActivity {
             } catch (Throwable e) {
                 return "Android System WebView";
             }
+        }
+
+        @JavascriptInterface
+        public void setEdgeSwipeBack(boolean enabled) {
+            edgeSwipeBackEnabled = enabled;
+        }
+
+        @JavascriptInterface
+        public String getDeviceSecurityStatus() {
+            try {
+                KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+                boolean deviceSecure = km != null && km.isDeviceSecure();
+                boolean biometricAvailable = false;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    BiometricManager bm = (BiometricManager) getSystemService(Context.BIOMETRIC_SERVICE);
+                    if (bm != null) {
+                        int res = bm.canAuthenticate(
+                            BiometricManager.Authenticators.BIOMETRIC_STRONG |
+                            BiometricManager.Authenticators.BIOMETRIC_WEAK
+                        );
+                        biometricAvailable = (res == BiometricManager.BIOMETRIC_SUCCESS);
+                    }
+                } else {
+                    biometricAvailable = deviceSecure;
+                }
+                JSONObject obj = new JSONObject();
+                obj.put("deviceSecure", deviceSecure);
+                obj.put("biometricAvailable", biometricAvailable);
+                return obj.toString();
+            } catch (Throwable e) {
+                return "{\"deviceSecure\":false,\"biometricAvailable\":false}";
+            }
+        }
+
+        @JavascriptInterface
+        @SuppressWarnings("deprecation")
+        public void authenticateBiometric() {
+            runOnUiThread(() -> {
+                try {
+                    KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+                    if (km == null || !km.isDeviceSecure()) {
+                        emitBiometricResult(false, "No screen lock or biometrics configured in Android Settings.");
+                        return;
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        BiometricPrompt.Builder builder = new BiometricPrompt.Builder(MainActivity.this)
+                            .setTitle("Unlock .BROWSER")
+                            .setSubtitle("Verify with Biometrics or Device PIN");
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            builder.setAllowedAuthenticators(
+                                BiometricManager.Authenticators.BIOMETRIC_STRONG |
+                                BiometricManager.Authenticators.BIOMETRIC_WEAK |
+                                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                            );
+                        } else {
+                            builder.setDeviceCredentialAllowed(true);
+                        }
+                        BiometricPrompt prompt = builder.build();
+                        prompt.authenticate(
+                            new CancellationSignal(),
+                            ContextCompat.getMainExecutor(MainActivity.this),
+                            new BiometricPrompt.AuthenticationCallback() {
+                                @Override
+                                public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
+                                    emitBiometricResult(true, "");
+                                }
+
+                                @Override
+                                public void onAuthenticationError(int errorCode, CharSequence errString) {
+                                    emitBiometricResult(false, errString != null ? errString.toString() : "Authentication cancelled.");
+                                }
+
+                                @Override
+                                public void onAuthenticationFailed() {
+                                    // System prompt stays open for retry
+                                }
+                            }
+                        );
+                    } else {
+                        Intent intent = km.createConfirmDeviceCredentialIntent(
+                            "Unlock .BROWSER",
+                            "Verify your device PIN, pattern, or password"
+                        );
+                        if (intent != null) {
+                            startActivityForResult(intent, REQ_DEVICE_CREDENTIAL);
+                        } else {
+                            emitBiometricResult(false, "Device credential prompt unavailable.");
+                        }
+                    }
+                } catch (Throwable e) {
+                    emitBiometricResult(false, e.getMessage() != null ? e.getMessage() : "Biometric verification failed.");
+                }
+            });
         }
     }
 }

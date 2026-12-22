@@ -51,7 +51,7 @@ import {
   SearchEngineId
 } from './types';
 
-const APP_VERSION = '3.0.0';
+const APP_VERSION = '3.0.3';
 
 interface DotAndroidNativeBridge {
   loadUrl: (url: string) => void;
@@ -81,6 +81,9 @@ interface DotAndroidNativeBridge {
   installDownloadedUpdate: () => void;
   checkChromiumVersion: () => void;
   getChromiumVersion: () => string;
+  setEdgeSwipeBack: (enabled: boolean) => void;
+  authenticateBiometric: () => void;
+  getDeviceSecurityStatus: () => string;
 }
 
 function getAndroidBridge(): DotAndroidNativeBridge | null {
@@ -203,6 +206,8 @@ function createDefaultState(): MobileAppState {
       appLockEnabled: false,
       appLockBiometrics: true,
       appLockPin: '',
+      appLockTimeoutMinutes: 0,
+      edgeSwipeBack: true,
       spotlightEnabled: true,
       showFavoritesOnHome: true,
       showRecentsOnHome: true,
@@ -405,6 +410,14 @@ export const App: React.FC = () => {
   });
   const [unlockPinInput, setUnlockPinInput] = useState('');
   const [unlockError, setUnlockError] = useState('');
+  const [biometricBusy, setBiometricBusy] = useState(false);
+  const lastBackgroundAtRef = useRef<number | null>(null);
+  const edgeTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [deviceSecurityStatus, setDeviceSecurityStatus] = useState<{
+    deviceSecure: boolean;
+    biometricAvailable: boolean;
+  }>({ deviceSecure: false, biometricAvailable: false });
+  const [customLockMinsDraft, setCustomLockMinsDraft] = useState<string>('10');
   const [appPinDraft, setAppPinDraft] = useState('');
   const [appPinSavedMsg, setAppPinSavedMsg] = useState('');
   const [updateStatus, setUpdateStatus] = useState<MobileUpdateStatus>({
@@ -1313,17 +1326,37 @@ export const App: React.FC = () => {
       : `rgba(255, 255, 255, ${glassCardAlpha})`;
 
   useEffect(() => {
+    const needsLock = Boolean(
+      state.settings.appLockEnabled ||
+        activeTab?.isPrivate ||
+        activeTab?.isGhost ||
+        state.settings.ghostMode
+    );
+    const timeoutMins = Math.max(0, state.settings.appLockTimeoutMinutes ?? 0);
+
     const handleVisibilityOrBlur = () => {
-      if (
-        document.visibilityState === 'hidden' &&
-        (state.settings.appLockEnabled ||
-          activeTab?.isPrivate ||
-          activeTab?.isGhost ||
-          state.settings.ghostMode)
-      ) {
-        setUnlockPinInput('');
-        setUnlockError('');
-        setPrivacyLocked(true);
+      if (!needsLock) {
+        lastBackgroundAtRef.current = null;
+        return;
+      }
+      if (document.visibilityState === 'hidden') {
+        if (timeoutMins === 0) {
+          setUnlockPinInput('');
+          setUnlockError('');
+          setPrivacyLocked(true);
+        } else {
+          lastBackgroundAtRef.current = Date.now();
+        }
+      } else if (document.visibilityState === 'visible') {
+        if (lastBackgroundAtRef.current !== null) {
+          const elapsed = Date.now() - lastBackgroundAtRef.current;
+          lastBackgroundAtRef.current = null;
+          if (elapsed >= timeoutMins * 60_000) {
+            setUnlockPinInput('');
+            setUnlockError('');
+            setPrivacyLocked(true);
+          }
+        }
       }
     };
     const handleAppClose = () => {
@@ -1548,11 +1581,101 @@ export const App: React.FC = () => {
     androidBridge.setZoom(activeTab.zoomPercent || 100);
   }, [androidBridge, activeTab?.id, activeTab?.zoomPercent, activeTab?.isStartPage]);
 
+  useEffect(() => {
+    if (!androidBridge) return;
+    androidBridge.setEdgeSwipeBack(state.settings.edgeSwipeBack ?? true);
+    try {
+      const parsed = JSON.parse(androidBridge.getDeviceSecurityStatus());
+      setDeviceSecurityStatus({
+        deviceSecure: Boolean(parsed?.deviceSecure),
+        biometricAvailable: Boolean(parsed?.biometricAvailable)
+      });
+    } catch {
+      // Ignore bridge parse error
+    }
+  }, [androidBridge, state.settings.edgeSwipeBack, settingsOpen]);
+
+  useEffect(() => {
+    const win = window as unknown as {
+      __handleAndroidBack?: () => boolean;
+    };
+    win.__handleAndroidBack = () => {
+      if (clearDataOpen) { setClearDataOpen(false); return true; }
+      if (clearOnCloseOpen) { setClearOnCloseOpen(false); return true; }
+      if (websiteSettingsOpen) { setWebsiteSettingsOpen(false); return true; }
+      if (tabActionsTargetId) { setTabActionsTargetId(null); return true; }
+      if (spotlightOpen) { setSpotlightOpen(false); return true; }
+      if (historyOpen) { setHistoryOpen(false); return true; }
+      if (downloadsOpen) { setDownloadsOpen(false); return true; }
+      if (settingsOpen) { setSettingsOpen(false); return true; }
+      if (pageMenuOpen) { setPageMenuOpen(false); return true; }
+      if (quickMenuOpen) { setQuickMenuOpen(false); return true; }
+      if (tabsOpen) { setTabsOpen(false); return true; }
+      if (activeTab && !activeTab.isStartPage) {
+        if (androidBridge && nativeCanGoBack) {
+          androidBridge.goBack();
+          return true;
+        }
+        if (activeTab.historyIndex > 0) {
+          goBack();
+          return true;
+        }
+        setState((prev) => ({
+          ...prev,
+          tabs: prev.tabs.map((t) =>
+            t.id === prev.activeTabId
+              ? { ...t, isStartPage: true, url: '', title: 'New Tab', history: [], historyIndex: 0 }
+              : t
+          )
+        }));
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__handleAndroidBack;
+    };
+  }, [
+    clearDataOpen,
+    clearOnCloseOpen,
+    websiteSettingsOpen,
+    tabActionsTargetId,
+    spotlightOpen,
+    historyOpen,
+    downloadsOpen,
+    settingsOpen,
+    pageMenuOpen,
+    quickMenuOpen,
+    tabsOpen,
+    activeTab,
+    androidBridge,
+    nativeCanGoBack
+  ]);
+
   const handleBiometricUnlock = async () => {
     setUnlockError('');
+    if (biometricBusy) return;
+    if (androidBridge) {
+      setBiometricBusy(true);
+      const win = window as unknown as {
+        __onAndroidBiometricResult?: (ok: boolean, err?: string) => void;
+      };
+      win.__onAndroidBiometricResult = (ok: boolean, err?: string) => {
+        setBiometricBusy(false);
+        delete win.__onAndroidBiometricResult;
+        if (ok) {
+          setPrivacyLocked(false);
+          setUnlockPinInput('');
+          setUnlockError('');
+        } else {
+          setUnlockError(err || 'Biometric verification failed. Enter your passcode.');
+        }
+      };
+      androidBridge.authenticateBiometric();
+      return;
+    }
     try {
       if (window.PublicKeyCredential && navigator.credentials) {
-        // Attempt platform authenticator check if available, otherwise proceed cleanly
         await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(() => false);
       }
       setPrivacyLocked(false);
@@ -1566,6 +1689,10 @@ export const App: React.FC = () => {
     e.preventDefault();
     const expected = state.settings.appLockPin?.trim();
     if (!expected) {
+      if (state.settings.appLockBiometrics && androidBridge && deviceSecurityStatus.deviceSecure) {
+        void handleBiometricUnlock();
+        return;
+      }
       setPrivacyLocked(false);
       setUnlockPinInput('');
       return;
@@ -1586,6 +1713,28 @@ export const App: React.FC = () => {
       } ${state.settings.reduceMotion || !state.settings.playAllAnimations ? 'reduce-motion' : ''} ${
         privacyLocked ? 'is-privacy-blurred' : ''
       }`}
+      onTouchStart={(e) => {
+        if (!(state.settings.edgeSwipeBack ?? true) || privacyLocked) return;
+        const t = e.touches[0];
+        if (t && t.clientX <= 32) {
+          edgeTouchStartRef.current = { x: t.clientX, y: t.clientY };
+        } else {
+          edgeTouchStartRef.current = null;
+        }
+      }}
+      onTouchEnd={(e) => {
+        const start = edgeTouchStartRef.current;
+        edgeTouchStartRef.current = null;
+        if (!start || !(state.settings.edgeSwipeBack ?? true) || privacyLocked) return;
+        const t = e.changedTouches[0];
+        if (!t) return;
+        const dx = t.clientX - start.x;
+        const dy = Math.abs(t.clientY - start.y);
+        if (dx > 68 && dy < 56) {
+          const win = window as unknown as { __handleAndroidBack?: () => boolean };
+          win.__handleAndroidBack?.();
+        }
+      }}
       data-theme={state.settings.theme}
       style={{
         fontSize: state.settings.fontSize,
@@ -3599,6 +3748,76 @@ export const App: React.FC = () => {
                         {appPinSavedMsg}
                       </div>
                     )}
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      {deviceSecurityStatus.deviceSecure
+                        ? deviceSecurityStatus.biometricAvailable
+                          ? 'Synced with Android Biometrics & Device Lock'
+                          : 'Synced with Android Device PIN / Pattern'
+                        : 'Using in-app passcode (no Android screen lock detected)'}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 600 }}>Auto-Lock After</span>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {[
+                          { label: 'Immediately', mins: 0 },
+                          { label: '1 min', mins: 1 },
+                          { label: '2 min', mins: 2 },
+                          { label: '5 min', mins: 5 }
+                        ].map((opt) => {
+                          const active = (state.settings.appLockTimeoutMinutes ?? 0) === opt.mins;
+                          return (
+                            <button
+                              key={opt.mins}
+                              type="button"
+                              className={`mob-pill ${active ? 'primary' : ''}`}
+                              style={{ padding: '5px 10px', fontSize: 12 }}
+                              onClick={() => updateSettings({ appLockTimeoutMinutes: opt.mins })}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          className={`mob-pill ${
+                            ![0, 1, 2, 5].includes(state.settings.appLockTimeoutMinutes ?? 0) ? 'primary' : ''
+                          }`}
+                          style={{ padding: '5px 10px', fontSize: 12 }}
+                          onClick={() => {
+                            const parsed = Math.max(1, Number(customLockMinsDraft) || 10);
+                            updateSettings({ appLockTimeoutMinutes: parsed });
+                          }}
+                        >
+                          Custom
+                        </button>
+                      </div>
+                      {![0, 1, 2, 5].includes(state.settings.appLockTimeoutMinutes ?? 0) && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <input
+                            type="number"
+                            min={1}
+                            max={1440}
+                            value={customLockMinsDraft}
+                            onChange={(e) => setCustomLockMinsDraft(e.target.value)}
+                            className="mob-url-form"
+                            style={{ width: 90, color: 'var(--text-primary)' }}
+                          />
+                          <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>mins</span>
+                          <button
+                            type="button"
+                            className="mob-pill primary"
+                            style={{ padding: '5px 10px', fontSize: 12 }}
+                            onClick={() => {
+                              const parsed = Math.max(1, Math.min(1440, Number(customLockMinsDraft) || 10));
+                              setCustomLockMinsDraft(String(parsed));
+                              updateSettings({ appLockTimeoutMinutes: parsed });
+                            }}
+                          >
+                            Apply
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     {state.settings.appLockEnabled && (
                       <button
                         type="button"
@@ -3770,6 +3989,14 @@ export const App: React.FC = () => {
                   <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 6 }}>
                     Accessibility
                   </div>
+                  <label className="mob-setting-row">
+                    <span>Swipe from Left Edge to Go Back (iOS-style)</span>
+                    <input
+                      type="checkbox"
+                      checked={state.settings.edgeSwipeBack ?? true}
+                      onChange={(e) => updateSettings({ edgeSwipeBack: e.target.checked })}
+                    />
+                  </label>
                   <label className="mob-setting-row">
                     <span>High-Visibility Focus Outline</span>
                     <input
