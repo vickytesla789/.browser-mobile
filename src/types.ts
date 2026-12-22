@@ -111,6 +111,16 @@ export interface MobilePrivacyStats {
   adsGhosted: number;
 }
 
+export type MobileClearTimeRange = 'hour' | 'day' | 'week' | 'month' | 'all';
+
+export interface MobileClearOnCloseOptions {
+  browsingHistory: boolean;
+  downloadHistory: boolean;
+  cookiesAndSiteData: boolean;
+  cachedImagesAndFiles: boolean;
+  sitePermissions: boolean;
+}
+
 export interface MobileSettings {
   barPosition: BarPosition;
   defaultBarPosition: BarPosition;
@@ -143,6 +153,10 @@ export interface MobileSettings {
   customWallpaperDataUrl?: string;
   glassBlurPx: number;
   glassOpacityPct: number;
+  askDownloadLocation: boolean;
+  openOfficeFilesInBrowser: boolean;
+  showDownloadsMenuOnStart: boolean;
+  clearOnClose: MobileClearOnCloseOptions;
   autoCheckUpdates: boolean;
   downloadUpdatesOnMetered: boolean;
   updateWhenIdle: boolean;

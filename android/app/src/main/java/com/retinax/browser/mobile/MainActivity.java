@@ -1,7 +1,10 @@
 package com.retinax.browser.mobile;
 
 import android.app.DownloadManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -9,7 +12,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
-import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -23,6 +26,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.Magnifier;
 
 import com.getcapacitor.BridgeActivity;
 
@@ -84,6 +88,8 @@ public class MainActivity extends BridgeActivity {
     }
 
     private WebView pageWebView;
+    private Magnifier selectionMagnifier;
+    private boolean hasActiveTextSelection = false;
     private boolean adGhostEnabled = true;
     private boolean ytAdBlockEnabled = true;
     private boolean trackerBlocking = true;
@@ -172,7 +178,57 @@ public class MainActivity extends BridgeActivity {
                 super.onReceivedTitle(view, title);
                 emitPageEvent("title", view.getUrl(), title, view.canGoBack(), view.canGoForward());
             }
+
+            @Override
+            public void onProgressChanged(WebView view, int newProgress) {
+                super.onProgressChanged(view, newProgress);
+                runOnUiThread(() -> getBridge().getWebView().evaluateJavascript(
+                    "window.__onAndroidLoadProgress && window.__onAndroidLoadProgress(" + newProgress + ");",
+                    null
+                ));
+            }
         });
+
+        pageWebView.addJavascriptInterface(new Object() {
+            @JavascriptInterface
+            public void onSelectionChanged(String kind, String text, String mediaUrl) {
+                hasActiveTextSelection = text != null && !text.trim().isEmpty();
+                runOnUiThread(() -> {
+                    try {
+                        JSONObject obj = new JSONObject();
+                        obj.put("kind", kind != null ? kind : "text");
+                        obj.put("text", text != null ? text : "");
+                        obj.put("mediaUrl", mediaUrl != null ? mediaUrl : "");
+                        getBridge().getWebView().evaluateJavascript(
+                            "window.__onAndroidSelection && window.__onAndroidSelection(" + obj.toString() + ");",
+                            null
+                        );
+                    } catch (Exception ignored) {
+                    }
+                });
+            }
+        }, "DotPageSel");
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            selectionMagnifier = new Magnifier.Builder(pageWebView)
+                .setSize(280, 140)
+                .setInitialZoom(1.45f)
+                .setCornerRadius(70f)
+                .build();
+            pageWebView.setOnTouchListener((v, event) -> {
+                if (selectionMagnifier != null && hasActiveTextSelection) {
+                    int action = event.getActionMasked();
+                    if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_DOWN) {
+                        selectionMagnifier.show(event.getX(), Math.max(0f, event.getY() - 60f));
+                    } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        selectionMagnifier.dismiss();
+                    }
+                } else if (selectionMagnifier != null) {
+                    selectionMagnifier.dismiss();
+                }
+                return false;
+            });
+        }
 
         pageWebView.setDownloadListener(new DownloadListener() {
             @Override
@@ -254,6 +310,11 @@ public class MainActivity extends BridgeActivity {
                 String ytJs = "(() => { if(window.__dotYtAdGuard) return; const host=location.hostname; if(!host.includes('youtube.com') && !host.includes('youtu.be')) return; window.__dotYtAdGuard = setInterval(() => { try { const player=document.querySelector('.html5-video-player'); const video=document.querySelector('video'); if(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) { if(video && isFinite(video.duration) && video.duration > 0) { video.muted=true; video.currentTime = video.duration; } const skip=document.querySelector('.ytp-ad-skip-button,.ytp-skip-ad-button,.ytp-ad-skip-button-modern'); if(skip) skip.click(); } } catch(e){} }, 350); })();";
                 pageWebView.evaluateJavascript(ytJs, null);
             }
+            String selJs = "(() => { if(window.__dotSelBound) return; window.__dotSelBound=true; " +
+                "document.addEventListener('selectionchange', () => { try { const s=(window.getSelection()||'').toString().trim(); window.DotPageSel && window.DotPageSel.onSelectionChanged('text', s, ''); } catch(e){} }); " +
+                "document.addEventListener('contextmenu', (e) => { try { const t=e.target; if(!t) return; if(t.tagName==='IMG' && t.src){ window.DotPageSel && window.DotPageSel.onSelectionChanged('image', t.alt||t.src, t.src); } else { const s=(window.getSelection()||'').toString().trim(); if(!s && t.innerText){ window.DotPageSel && window.DotPageSel.onSelectionChanged('element', t.innerText.trim().slice(0, 300), t.closest('a')?.href||''); } } } catch(e){} }, true); " +
+                "})();";
+            pageWebView.evaluateJavascript(selJs, null);
         } catch (Exception ignored) {
         }
     }
@@ -358,6 +419,23 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void clearBrowsingData(boolean clearCookies, boolean clearCache) {
+            runOnUiThread(() -> {
+                try {
+                    if (clearCookies) {
+                        CookieManager.getInstance().removeAllCookies(null);
+                        CookieManager.getInstance().flush();
+                    }
+                    if (clearCache && pageWebView != null) {
+                        pageWebView.clearCache(true);
+                        pageWebView.clearHistory();
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void clearGhostData() {
             runOnUiThread(() -> {
                 if (pageWebView != null) {
@@ -427,6 +505,46 @@ public class MainActivity extends BridgeActivity {
         public void findNext(boolean forward) {
             runOnUiThread(() -> {
                 if (pageWebView != null) pageWebView.findNext(forward);
+            });
+        }
+
+        @JavascriptInterface
+        public void copyToClipboard(String text) {
+            runOnUiThread(() -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null && text != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText(".BROWSER", text));
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void shareContent(String title, String text) {
+            runOnUiThread(() -> {
+                try {
+                    Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                    sendIntent.setType("text/plain");
+                    if (title != null && !title.isEmpty()) sendIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+                    sendIntent.putExtra(Intent.EXTRA_TEXT, text != null ? text : "");
+                    startActivity(Intent.createChooser(sendIntent, "Share via"));
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void clearSelection() {
+            hasActiveTextSelection = false;
+            runOnUiThread(() -> {
+                if (selectionMagnifier != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    selectionMagnifier.dismiss();
+                }
+                if (pageWebView != null) {
+                    pageWebView.evaluateJavascript("window.getSelection && window.getSelection().removeAllRanges();", null);
+                }
             });
         }
 

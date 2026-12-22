@@ -42,6 +42,8 @@ import {
   BarPosition,
   DeviceLayoutMode,
   MobileAppState,
+  MobileClearOnCloseOptions,
+  MobileClearTimeRange,
   MobileDownloadItem,
   MobileSiteSettings,
   MobileTab,
@@ -49,7 +51,7 @@ import {
   SearchEngineId
 } from './types';
 
-const APP_VERSION = '2.0.2';
+const APP_VERSION = '2.0.3';
 
 interface DotAndroidNativeBridge {
   loadUrl: (url: string) => void;
@@ -71,6 +73,10 @@ interface DotAndroidNativeBridge {
   findOnPage: (query: string) => void;
   findNext: (forward: boolean) => void;
   fetchSuggestions: (query: string) => void;
+  clearBrowsingData: (clearCookies: boolean, clearCache: boolean) => void;
+  copyToClipboard: (text: string) => void;
+  shareContent: (title: string, text: string) => void;
+  clearSelection: () => void;
   getChromiumVersion: () => string;
 }
 
@@ -209,6 +215,16 @@ function createDefaultState(): MobileAppState {
       wallpaperPreset: 'aurora',
       glassBlurPx: 20,
       glassOpacityPct: 82,
+      askDownloadLocation: false,
+      openOfficeFilesInBrowser: true,
+      showDownloadsMenuOnStart: true,
+      clearOnClose: {
+        browsingHistory: false,
+        downloadHistory: false,
+        cookiesAndSiteData: false,
+        cachedImagesAndFiles: false,
+        sitePermissions: false
+      },
       autoCheckUpdates: true,
       downloadUpdatesOnMetered: false,
       updateWhenIdle: false,
@@ -315,8 +331,18 @@ export const App: React.FC = () => {
   const [spotlightQuery, setSpotlightQuery] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<
-    'layout' | 'privacy' | 'library' | 'profiles' | 'passwords' | 'accessibility' | 'about'
+    'layout' | 'profiles' | 'passwords' | 'privacy' | 'downloads' | 'accessibility' | 'library' | 'about'
   >('layout');
+  const [clearDataOpen, setClearDataOpen] = useState(false);
+  const [clearOnCloseOpen, setClearOnCloseOpen] = useState(false);
+  const [clearTimeRange, setClearTimeRange] = useState<MobileClearTimeRange>('hour');
+  const [clearSelection, setClearSelection] = useState<MobileClearOnCloseOptions>({
+    browsingHistory: true,
+    downloadHistory: true,
+    cookiesAndSiteData: true,
+    cachedImagesAndFiles: true,
+    sitePermissions: false
+  });
 
   const [newBookmarkTitle, setNewBookmarkTitle] = useState('');
   const [newBookmarkUrl, setNewBookmarkUrl] = useState('');
@@ -351,6 +377,13 @@ export const App: React.FC = () => {
   const [nativeCanGoForward, setNativeCanGoForward] = useState(false);
   const [urlFocused, setUrlFocused] = useState(false);
   const [webSuggestions, setWebSuggestions] = useState<string[]>([]);
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [pageSelection, setPageSelection] = useState<{
+    kind: 'text' | 'image' | 'element';
+    text: string;
+    mediaUrl: string;
+  } | null>(null);
+  const [selectionMenuExpanded, setSelectionMenuExpanded] = useState(false);
   const [nativeChromiumVersion] = useState<string>(() => getAndroidBridge()?.getChromiumVersion() || '');
   const viewportHostRef = useRef<HTMLDivElement | null>(null);
   const androidBridge = getAndroidBridge();
@@ -843,6 +876,32 @@ export const App: React.FC = () => {
       ...prev,
       downloads: [item, ...prev.downloads]
     }));
+    if (state.settings.showDownloadsMenuOnStart) {
+      setDownloadsOpen(true);
+    }
+  };
+
+  const executeClearBrowsingData = (range: MobileClearTimeRange, opts: MobileClearOnCloseOptions) => {
+    const now = Date.now();
+    const cutoffMap: Record<MobileClearTimeRange, number> = {
+      hour: 60 * 60 * 1000,
+      day: 24 * 60 * 60 * 1000,
+      week: 7 * 24 * 60 * 60 * 1000,
+      month: 28 * 24 * 60 * 60 * 1000,
+      all: Infinity
+    };
+    const cutoff = cutoffMap[range] === Infinity ? 0 : now - cutoffMap[range];
+    if (opts.cookiesAndSiteData || opts.cachedImagesAndFiles) {
+      androidBridge?.clearBrowsingData(opts.cookiesAndSiteData, opts.cachedImagesAndFiles);
+    }
+    setState((prev) => ({
+      ...prev,
+      history: opts.browsingHistory ? prev.history.filter((h) => h.visitedAt < cutoff) : prev.history,
+      downloads: opts.downloadHistory
+        ? prev.downloads.filter((d) => d.createdAt < cutoff)
+        : prev.downloads,
+      siteSettings: opts.sitePermissions ? {} : prev.siteSettings
+    }));
   };
 
   const setBarPosition = (pos: BarPosition, makeDefault = false) => {
@@ -1099,6 +1158,12 @@ export const App: React.FC = () => {
               <X size={14} />
             </button>
           )}
+          {loadProgress > 0 && loadProgress < 100 && (
+            <div
+              className="mob-url-progress"
+              style={{ width: `${loadProgress}%` }}
+            />
+          )}
         </form>
         {!activeTab?.isStartPage && (
           <button
@@ -1258,9 +1323,16 @@ export const App: React.FC = () => {
     };
     const handleAppClose = () => {
       try {
+        const coc = state.settings.clearOnClose;
+        if (coc && (coc.cookiesAndSiteData || coc.cachedImagesAndFiles)) {
+          androidBridge?.clearBrowsingData(coc.cookiesAndSiteData, coc.cachedImagesAndFiles);
+        }
         const cleaned: MobileAppState = {
           ...state,
           tabs: state.tabs.filter((t) => !t.isGhost),
+          history: coc?.browsingHistory ? [] : state.history,
+          downloads: coc?.downloadHistory ? [] : state.downloads,
+          siteSettings: coc?.sitePermissions ? {} : state.siteSettings,
           settings: { ...state.settings, ghostMode: false }
         };
         localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
@@ -1312,16 +1384,35 @@ export const App: React.FC = () => {
     };
     const winSug = window as unknown as {
       __onAndroidSuggestions?: (q: string, list: string[]) => void;
+      __onAndroidLoadProgress?: (progress: number) => void;
+      __onAndroidSelection?: (sel: { kind: 'text' | 'image' | 'element'; text: string; mediaUrl: string }) => void;
     };
     winSug.__onAndroidSuggestions = (_q, list) => {
       if (Array.isArray(list)) {
         setWebSuggestions(list.filter((s): s is string => typeof s === 'string').slice(0, 6));
       }
     };
+    winSug.__onAndroidLoadProgress = (p) => {
+      const val = Math.max(0, Math.min(100, Number(p) || 0));
+      setLoadProgress(val);
+      if (val >= 100) {
+        setTimeout(() => setLoadProgress(0), 280);
+      }
+    };
+    winSug.__onAndroidSelection = (sel) => {
+      if (!sel || (!sel.text?.trim() && !sel.mediaUrl?.trim())) {
+        setPageSelection(null);
+        setSelectionMenuExpanded(false);
+        return;
+      }
+      setPageSelection(sel);
+    };
     return () => {
       delete win.__onAndroidPageEvent;
       delete win.__onAndroidDownload;
       delete winSug.__onAndroidSuggestions;
+      delete winSug.__onAndroidLoadProgress;
+      delete winSug.__onAndroidSelection;
     };
   }, []);
 
@@ -1354,6 +1445,9 @@ export const App: React.FC = () => {
     addFavoriteOpen ||
     Boolean(favoriteActionTargetId) ||
     distractionSelectMode ||
+    selectionMenuExpanded ||
+    clearDataOpen ||
+    clearOnCloseOpen ||
     (urlFocused && urlSuggestions.length > 0);
 
   useEffect(() => {
@@ -2612,6 +2706,7 @@ export const App: React.FC = () => {
                   ['profiles', 'Profiles & Containers'],
                   ['passwords', 'Passwords & Autofill'],
                   ['privacy', 'Privacy'],
+                  ['downloads', 'Downloads'],
                   ['accessibility', 'Accessibility'],
                   ['library', 'Library'],
                   ['about', 'About']
@@ -2631,6 +2726,29 @@ export const App: React.FC = () => {
             <div className="mob-sheet-body">
               {settingsTab === 'layout' && (
                 <>
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>Clear browsing data</div>
+                    <div className="mob-setting-row" style={{ padding: '4px 0' }}>
+                      <span style={{ fontSize: 13 }}>Clear browsing data now</span>
+                      <button
+                        type="button"
+                        className="mob-pill primary"
+                        onClick={() => setClearDataOpen(true)}
+                      >
+                        Choose what to clear
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="safari-menu-row"
+                      style={{ padding: '8px 2px', borderBottom: 'none' }}
+                      onClick={() => setClearOnCloseOpen(true)}
+                    >
+                      <span style={{ fontSize: 13 }}>Choose what to clear every time you close the browser</span>
+                      <span>&gt;</span>
+                    </button>
+                  </div>
+
                   <div className="mob-card">
                     <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 4 }}>
                       Search Bar Position
@@ -2672,6 +2790,29 @@ export const App: React.FC = () => {
                     )}
                   </div>
 
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>Clear browsing data</div>
+                    <div className="mob-setting-row" style={{ padding: '4px 0' }}>
+                      <span style={{ fontSize: 13 }}>Clear browsing data now</span>
+                      <button
+                        type="button"
+                        className="mob-pill primary"
+                        onClick={() => setClearDataOpen(true)}
+                      >
+                        Choose what to clear
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="safari-menu-row"
+                      style={{ padding: '8px 2px', borderBottom: 'none' }}
+                      onClick={() => setClearOnCloseOpen(true)}
+                    >
+                      <span style={{ fontSize: 13 }}>Choose what to clear every time you close the browser</span>
+                      <span>&gt;</span>
+                    </button>
+                  </div>
+
                   <div className="mob-card">
                     <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 8 }}>
                       Screen Layout Mode
@@ -2699,6 +2840,29 @@ export const App: React.FC = () => {
                         </button>
                       ))}
                     </div>
+                  </div>
+
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>Clear browsing data</div>
+                    <div className="mob-setting-row" style={{ padding: '4px 0' }}>
+                      <span style={{ fontSize: 13 }}>Clear browsing data now</span>
+                      <button
+                        type="button"
+                        className="mob-pill primary"
+                        onClick={() => setClearDataOpen(true)}
+                      >
+                        Choose what to clear
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="safari-menu-row"
+                      style={{ padding: '8px 2px', borderBottom: 'none' }}
+                      onClick={() => setClearOnCloseOpen(true)}
+                    >
+                      <span style={{ fontSize: 13 }}>Choose what to clear every time you close the browser</span>
+                      <span>&gt;</span>
+                    </button>
                   </div>
 
                   <div className="mob-card">
@@ -3120,6 +3284,29 @@ export const App: React.FC = () => {
 
               {settingsTab === 'passwords' && (
                 <>
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>Clear browsing data</div>
+                    <div className="mob-setting-row" style={{ padding: '4px 0' }}>
+                      <span style={{ fontSize: 13 }}>Clear browsing data now</span>
+                      <button
+                        type="button"
+                        className="mob-pill primary"
+                        onClick={() => setClearDataOpen(true)}
+                      >
+                        Choose what to clear
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="safari-menu-row"
+                      style={{ padding: '8px 2px', borderBottom: 'none' }}
+                      onClick={() => setClearOnCloseOpen(true)}
+                    >
+                      <span style={{ fontSize: 13 }}>Choose what to clear every time you close the browser</span>
+                      <span>&gt;</span>
+                    </button>
+                  </div>
+
                   <div className="mob-card">
                     <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 6 }}>
                       Passwords &amp; Autofill
@@ -3382,6 +3569,29 @@ export const App: React.FC = () => {
                     )}
                   </div>
 
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>Clear browsing data</div>
+                    <div className="mob-setting-row" style={{ padding: '4px 0' }}>
+                      <span style={{ fontSize: 13 }}>Clear browsing data now</span>
+                      <button
+                        type="button"
+                        className="mob-pill primary"
+                        onClick={() => setClearDataOpen(true)}
+                      >
+                        Choose what to clear
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="safari-menu-row"
+                      style={{ padding: '8px 2px', borderBottom: 'none' }}
+                      onClick={() => setClearOnCloseOpen(true)}
+                    >
+                      <span style={{ fontSize: 13 }}>Choose what to clear every time you close the browser</span>
+                      <span>&gt;</span>
+                    </button>
+                  </div>
+
                   <div className="mob-card">
                   <div className="mob-setting-row">
                     <span>Search Engine</span>
@@ -3456,6 +3666,59 @@ export const App: React.FC = () => {
                   </div>
                 </div>
                 </>
+              )}
+
+              {settingsTab === 'downloads' && (
+                <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ fontSize: 14, fontWeight: 700 }}>Downloads</div>
+                  <div className="mob-setting-row">
+                    <div>
+                      <div style={{ fontSize: 13, fontWeight: 600 }}>Location</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                        Internal Storage / Download
+                      </div>
+                    </div>
+                  </div>
+                  <label className="mob-setting-row">
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <span style={{ fontSize: 13 }}>Ask where to save each file before downloading</span>
+                      <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                        Always ask before saving files
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={state.settings.askDownloadLocation}
+                      onChange={(e) => updateSettings({ askDownloadLocation: e.target.checked })}
+                    />
+                  </label>
+                  <label className="mob-setting-row">
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <span style={{ fontSize: 13 }}>Open Office files in the browser</span>
+                      <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                        Open documents and spreadsheets directly in .BROWSER
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={state.settings.openOfficeFilesInBrowser}
+                      onChange={(e) => updateSettings({ openOfficeFilesInBrowser: e.target.checked })}
+                    />
+                  </label>
+                  <label className="mob-setting-row">
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      <span style={{ fontSize: 13 }}>Show downloads menu when a download starts</span>
+                      <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                        Automatically open Downloads sheet when a file starts downloading
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={state.settings.showDownloadsMenuOnStart}
+                      onChange={(e) => updateSettings({ showDownloadsMenuOnStart: e.target.checked })}
+                    />
+                  </label>
+                </div>
               )}
 
               {settingsTab === 'accessibility' && (
@@ -3969,6 +4232,354 @@ export const App: React.FC = () => {
                   </button>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Safari-style Compact Selection Tool Pill */}
+      {pageSelection && !selectionMenuExpanded && !hasAnyModalOverlay && (
+        <div
+          className="safari-sel-pill"
+          style={
+            state.settings.barPosition === 'bottom'
+              ? { bottom: 'calc(112px + env(safe-area-inset-bottom))' }
+              : { top: 'calc(112px + env(safe-area-inset-top))' }
+          }
+        >
+          <button
+            type="button"
+            className="safari-sel-pill-btn"
+            onClick={() => {
+              const payload = pageSelection.mediaUrl || pageSelection.text;
+              if (androidBridge) androidBridge.copyToClipboard(payload);
+              else navigator.clipboard?.writeText(payload).catch(() => {});
+              androidBridge?.clearSelection();
+              setPageSelection(null);
+            }}
+          >
+            Copy
+          </button>
+          <button
+            type="button"
+            className="safari-sel-pill-btn"
+            onClick={() => {
+              const q = pageSelection.text || pageSelection.mediaUrl;
+              addTab(false, q);
+              androidBridge?.clearSelection();
+              setPageSelection(null);
+            }}
+          >
+            Look Up
+          </button>
+          <button
+            type="button"
+            className="safari-sel-pill-btn"
+            onClick={() => {
+              const q = encodeURIComponent(pageSelection.text || pageSelection.mediaUrl);
+              addTab(false, `https://translate.google.com/?sl=auto&tl=en&text=${q}&op=translate`);
+              androidBridge?.clearSelection();
+              setPageSelection(null);
+            }}
+          >
+            Translate
+          </button>
+          <button
+            type="button"
+            className="safari-sel-pill-btn"
+            onClick={() => {
+              const q = pageSelection.text;
+              setSpotlightQuery(q);
+              setSpotlightOpen(true);
+              if (androidBridge && q) androidBridge.findOnPage(q);
+            }}
+          >
+            Find
+          </button>
+          <button
+            type="button"
+            className="safari-sel-pill-btn"
+            onClick={() => setSelectionMenuExpanded(true)}
+            aria-label="More selection actions"
+          >
+            &gt;
+          </button>
+        </div>
+      )}
+
+      {/* Safari-style Expanded Selection Menu */}
+      {pageSelection && selectionMenuExpanded && (
+        <div
+          className="mob-overlay"
+          onClick={() => {
+            setSelectionMenuExpanded(false);
+            setPageSelection(null);
+            androidBridge?.clearSelection();
+          }}
+        >
+          <div className="mob-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="mob-sheet-header">
+              <span>
+                {pageSelection.kind === 'image'
+                  ? 'Image Selected'
+                  : pageSelection.kind === 'element'
+                  ? 'Element Selected'
+                  : 'Text Selected'}
+              </span>
+              <button
+                type="button"
+                className="mob-icon-btn neutral"
+                onClick={() => {
+                  setSelectionMenuExpanded(false);
+                  setPageSelection(null);
+                  androidBridge?.clearSelection();
+                }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="mob-sheet-body">
+              <div className="mob-card" style={{ fontSize: 12.5, color: 'var(--text-secondary)', maxHeight: 72, overflow: 'hidden' }}>
+                {pageSelection.mediaUrl || pageSelection.text}
+              </div>
+              <div className="safari-menu-group">
+                <button
+                  type="button"
+                  className="safari-menu-row"
+                  onClick={() => {
+                    const payload = pageSelection.mediaUrl || pageSelection.text;
+                    if (androidBridge) androidBridge.copyToClipboard(payload);
+                    else navigator.clipboard?.writeText(payload).catch(() => {});
+                    setSelectionMenuExpanded(false);
+                    setPageSelection(null);
+                    androidBridge?.clearSelection();
+                  }}
+                >
+                  <span>Copy</span>
+                </button>
+                <button
+                  type="button"
+                  className="safari-menu-row"
+                  onClick={() => {
+                    addTab(false, pageSelection.text || pageSelection.mediaUrl);
+                    setSelectionMenuExpanded(false);
+                    setPageSelection(null);
+                    androidBridge?.clearSelection();
+                  }}
+                >
+                  <span>Search Web / Look Up</span>
+                </button>
+                <button
+                  type="button"
+                  className="safari-menu-row"
+                  onClick={() => {
+                    const q = encodeURIComponent(pageSelection.text || pageSelection.mediaUrl);
+                    addTab(false, `https://translate.google.com/?sl=auto&tl=en&text=${q}&op=translate`);
+                    setSelectionMenuExpanded(false);
+                    setPageSelection(null);
+                    androidBridge?.clearSelection();
+                  }}
+                >
+                  <span>Translate</span>
+                </button>
+                <button
+                  type="button"
+                  className="safari-menu-row"
+                  onClick={() => {
+                    const q = pageSelection.text;
+                    setSelectionMenuExpanded(false);
+                    setSpotlightQuery(q);
+                    setSpotlightOpen(true);
+                    if (androidBridge && q) androidBridge.findOnPage(q);
+                  }}
+                >
+                  <span>Find</span>
+                </button>
+                {activeTab && !activeTab.isStartPage && pageSelection.text && (
+                  <button
+                    type="button"
+                    className="safari-menu-row"
+                    onClick={() => {
+                      const base = activeTab.url.split('#')[0];
+                      const frag = `${base}#:~:text=${encodeURIComponent(pageSelection.text.slice(0, 80))}`;
+                      if (androidBridge) androidBridge.copyToClipboard(frag);
+                      else navigator.clipboard?.writeText(frag).catch(() => {});
+                      setSelectionMenuExpanded(false);
+                      setPageSelection(null);
+                      androidBridge?.clearSelection();
+                    }}
+                  >
+                    <span>Copy Link with Highlight</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="safari-menu-row"
+                  onClick={() => {
+                    const payload = pageSelection.mediaUrl || pageSelection.text;
+                    if (androidBridge) {
+                      androidBridge.shareContent(activeTab?.title || '.BROWSER', payload);
+                    } else {
+                      navigator.share?.({ title: activeTab?.title, text: payload }).catch(() => {});
+                    }
+                    setSelectionMenuExpanded(false);
+                    setPageSelection(null);
+                    androidBridge?.clearSelection();
+                  }}
+                >
+                  <span>Share...</span>
+                </button>
+                <button
+                  type="button"
+                  className="safari-menu-row"
+                  onClick={() => {
+                    if (activeTab && !activeTab.isStartPage) {
+                      setState((prev) => ({
+                        ...prev,
+                        readingList: [
+                          {
+                            id: makeId('rl'),
+                            title: pageSelection.text.slice(0, 60) || activeTab.title,
+                            url: activeTab.url,
+                            addedAt: Date.now()
+                          },
+                          ...prev.readingList
+                        ]
+                      }));
+                    }
+                    setSelectionMenuExpanded(false);
+                    setPageSelection(null);
+                    androidBridge?.clearSelection();
+                  }}
+                >
+                  <span>New Quick Note</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Browsing Data Modal */}
+      {clearDataOpen && (
+        <div className="mob-overlay" onClick={() => setClearDataOpen(false)}>
+          <div className="mob-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="mob-sheet-header">
+              <span>Delete browsing data</span>
+              <button type="button" className="mob-icon-btn neutral" onClick={() => setClearDataOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="mob-sheet-body">
+              <div className="mob-setting-row">
+                <span style={{ fontWeight: 600 }}>Time range</span>
+                <select
+                  value={clearTimeRange}
+                  onChange={(e) => setClearTimeRange(e.target.value as MobileClearTimeRange)}
+                  style={{
+                    background: 'var(--bg-input)',
+                    color: 'var(--text-primary)',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: 10,
+                    padding: '6px 10px'
+                  }}
+                >
+                  <option value="hour">Last hour</option>
+                  <option value="day">Last 24 hours</option>
+                  <option value="week">Last 7 days</option>
+                  <option value="month">Last 4 weeks</option>
+                  <option value="all">All time</option>
+                </select>
+              </div>
+              <div className="safari-menu-group">
+                {(
+                  [
+                    ['browsingHistory', 'Browsing history', `${state.history.length} sites`],
+                    ['downloadHistory', 'Download history', `${state.downloads.length} items`],
+                    ['cookiesAndSiteData', 'Cookies and other site data', 'WebView session'],
+                    ['cachedImagesAndFiles', 'Cached images and files', 'WebView cache'],
+                    ['sitePermissions', 'Site permissions', `${Object.keys(state.siteSettings).length} sites`]
+                  ] as const
+                ).map(([key, label, sub]) => (
+                  <label key={key} className="safari-menu-row">
+                    <div>
+                      <div>{label}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{sub}</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={clearSelection[key]}
+                      onChange={(e) =>
+                        setClearSelection((prev) => ({ ...prev, [key]: e.target.checked }))
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="mob-pill" onClick={() => setClearDataOpen(false)}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="mob-pill primary"
+                  onClick={() => {
+                    executeClearBrowsingData(clearTimeRange, clearSelection);
+                    setClearDataOpen(false);
+                  }}
+                >
+                  Clear now
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clear Browsing Data on Close Sheet */}
+      {clearOnCloseOpen && (
+        <div className="mob-overlay" onClick={() => setClearOnCloseOpen(false)}>
+          <div className="mob-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="mob-sheet-header">
+              <span>Clear browsing data on close</span>
+              <button type="button" className="mob-icon-btn neutral" onClick={() => setClearOnCloseOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="mob-sheet-body">
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                Choose what to clear every time you close the browser
+              </div>
+              <div className="safari-menu-group">
+                {(
+                  [
+                    ['browsingHistory', 'Browsing history', `${state.history.length} sites`],
+                    ['downloadHistory', 'Download history', `${state.downloads.length} items`],
+                    ['cookiesAndSiteData', 'Cookies and other site data', 'WebView session'],
+                    ['cachedImagesAndFiles', 'Cached images and files', 'WebView cache'],
+                    ['sitePermissions', 'Site permissions', `${Object.keys(state.siteSettings).length} sites`]
+                  ] as const
+                ).map(([key, label, sub]) => (
+                  <label key={key} className="safari-menu-row">
+                    <div>
+                      <div>{label}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{sub}</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={state.settings.clearOnClose[key]}
+                      onChange={(e) =>
+                        updateSettings({
+                          clearOnClose: {
+                            ...state.settings.clearOnClose,
+                            [key]: e.target.checked
+                          }
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
             </div>
           </div>
         </div>
