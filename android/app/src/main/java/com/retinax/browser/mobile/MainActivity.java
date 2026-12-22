@@ -216,24 +216,24 @@ public class MainActivity extends BridgeActivity {
         }, "DotPageSel");
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            selectionMagnifier = new Magnifier.Builder(pageWebView)
-                .setSize(280, 140)
-                .setInitialZoom(1.45f)
-                .setCornerRadius(70f)
-                .build();
-            pageWebView.setOnTouchListener((v, event) -> {
-                if (selectionMagnifier != null && hasActiveTextSelection) {
-                    int action = event.getActionMasked();
-                    if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_DOWN) {
-                        selectionMagnifier.show(event.getX(), Math.max(0f, event.getY() - 60f));
-                    } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            try {
+                selectionMagnifier = new Magnifier(pageWebView);
+                pageWebView.setOnTouchListener((v, event) -> {
+                    if (selectionMagnifier != null && hasActiveTextSelection) {
+                        int action = event.getActionMasked();
+                        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_DOWN) {
+                            selectionMagnifier.show(event.getX(), Math.max(0f, event.getY() - 60f));
+                        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                            selectionMagnifier.dismiss();
+                        }
+                    } else if (selectionMagnifier != null) {
                         selectionMagnifier.dismiss();
                     }
-                } else if (selectionMagnifier != null) {
-                    selectionMagnifier.dismiss();
-                }
-                return false;
-            });
+                    return false;
+                });
+            } catch (Throwable ignored) {
+                selectionMagnifier = null;
+            }
         }
 
         pageWebView.setDownloadListener(new DownloadListener() {
@@ -582,7 +582,9 @@ public class MainActivity extends BridgeActivity {
                         }
                     }
                     if (conn == null) throw new Exception("Connection failed");
-                    long total = conn.getContentLengthLong();
+                    long total = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                        ? conn.getContentLengthLong()
+                        : conn.getContentLength();
                     InputStream in = conn.getInputStream();
                     FileOutputStream out = new FileOutputStream(outFile);
                     byte[] buf = new byte[16384];
