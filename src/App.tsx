@@ -49,7 +49,7 @@ import {
   SearchEngineId
 } from './types';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.0.1';
 
 interface DotAndroidNativeBridge {
   loadUrl: (url: string) => void;

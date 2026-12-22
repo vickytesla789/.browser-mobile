@@ -6,6 +6,7 @@ import android.content.pm.PackageInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.view.Gravity;
@@ -163,10 +164,9 @@ public class MainActivity extends BridgeActivity {
 
         ViewGroup parent = (ViewGroup) chromeWebView.getParent();
         if (parent != null) {
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+            ViewGroup.MarginLayoutParams lp = new ViewGroup.MarginLayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.TOP
+                ViewGroup.LayoutParams.MATCH_PARENT
             );
             parent.addView(pageWebView, lp);
         }
@@ -261,7 +261,7 @@ public class MainActivity extends BridgeActivity {
                     return;
                 }
                 float density = getResources().getDisplayMetrics().density;
-                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) pageWebView.getLayoutParams();
+                ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) pageWebView.getLayoutParams();
                 lp.topMargin = Math.round(topCssPx * density);
                 lp.bottomMargin = Math.round(bottomCssPx * density);
                 pageWebView.setLayoutParams(lp);
@@ -322,9 +322,12 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public String getChromiumVersion() {
             try {
-                PackageInfo pkg = WebView.getCurrentWebViewPackage();
-                return pkg != null && pkg.versionName != null ? pkg.versionName : "Android System WebView";
-            } catch (Exception e) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    PackageInfo pkg = WebView.getCurrentWebViewPackage();
+                    return pkg != null && pkg.versionName != null ? pkg.versionName : "Android System WebView";
+                }
+                return "Android System WebView";
+            } catch (Throwable e) {
                 return "Android System WebView";
             }
         }
