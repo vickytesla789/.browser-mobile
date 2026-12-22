@@ -387,7 +387,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
-    protected void onPause() {
+    public void onPause() {
         super.onPause();
         if (privacyLockRequired && !isAuthenticatingBiometric) {
             if (pageWebView != null) {
