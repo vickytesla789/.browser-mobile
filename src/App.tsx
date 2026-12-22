@@ -57,7 +57,9 @@ interface DotAndroidNativeBridge {
   goBack: () => void;
   goForward: () => void;
   setVisible: (visible: boolean, topCssPx: number, bottomCssPx: number) => void;
-  setDesktopMode: (desktop: boolean) => void;
+  setDesktopMode: (desktop: boolean, targetUrl?: string) => void;
+  clearGhostData: () => void;
+  startHideDistractions: () => void;
   setZoom: (percent: number) => void;
   setPrivacySettings: (
     adGhost: boolean,
@@ -193,6 +195,7 @@ function createDefaultState(): MobileAppState {
       appLockPin: '',
       spotlightEnabled: true,
       showFavoritesOnHome: true,
+      showRecentsOnHome: true,
       sessionRestore: true,
       hideToolbar: false,
       autoFillCredentials: true,
@@ -780,7 +783,7 @@ export const App: React.FC = () => {
         : prev.siteSettings
     }));
     setReloadNonce((n) => n + 1);
-    androidBridge?.setDesktopMode(nextDesktop);
+    androidBridge?.setDesktopMode(nextDesktop, convertedUrl);
   };
 
   const changePageZoom = (delta: number) => {
@@ -1030,7 +1033,7 @@ export const App: React.FC = () => {
         <button
           type="button"
           className="mob-icon-btn"
-          disabled={androidBridge ? !nativeCanGoBack : !canGoBack}
+          disabled={androidBridge ? (activeTab?.isStartPage || !nativeCanGoBack) : !canGoBack}
           onClick={() => {
             if (androidBridge) androidBridge.goBack();
             else goBack();
@@ -1042,7 +1045,7 @@ export const App: React.FC = () => {
         <button
           type="button"
           className="mob-icon-btn"
-          disabled={androidBridge ? !nativeCanGoForward : !canGoForward}
+          disabled={androidBridge ? (activeTab?.isStartPage || !nativeCanGoForward) : !canGoForward}
           onClick={() => {
             if (androidBridge) androidBridge.goForward();
             else goForward();
@@ -1521,37 +1524,49 @@ export const App: React.FC = () => {
 
             {state.history.length > 0 && (
               <div className="mob-card">
-                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 6 }}>
-                  RECENT
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: state.settings.showRecentsOnHome ? 6 : 0 }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                    RECENT
+                  </span>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                    <span>{state.settings.showRecentsOnHome ? 'On' : 'Off'}</span>
+                    <input
+                      type="checkbox"
+                      checked={state.settings.showRecentsOnHome}
+                      onChange={(e) => updateSettings({ showRecentsOnHome: e.target.checked })}
+                    />
+                  </label>
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  {state.history.slice(0, 4).map((h) => (
-                    <button
-                      key={h.id}
-                      type="button"
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        padding: '8px 6px',
-                        borderRadius: 10,
-                        border: 'none',
-                        background: 'transparent',
-                        color: 'var(--text-primary)',
-                        fontSize: 13,
-                        cursor: 'pointer'
-                      }}
-                      onClick={() => navigateActiveTab(h.url)}
-                    >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {h.title}
-                      </span>
-                      <span style={{ fontSize: 11, color: 'var(--text-secondary)', marginLeft: 8 }}>
-                        Open
-                      </span>
-                    </button>
-                  ))}
-                </div>
+                {state.settings.showRecentsOnHome && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {state.history.slice(0, 4).map((h) => (
+                      <button
+                        key={h.id}
+                        type="button"
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '8px 6px',
+                          borderRadius: 10,
+                          border: 'none',
+                          background: 'transparent',
+                          color: 'var(--text-primary)',
+                          fontSize: 13,
+                          cursor: 'pointer'
+                        }}
+                        onClick={() => navigateActiveTab(h.url)}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {h.title}
+                        </span>
+                        <span style={{ fontSize: 11, color: 'var(--text-secondary)', marginLeft: 8 }}>
+                          Open
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1941,9 +1956,13 @@ export const App: React.FC = () => {
                   className="safari-menu-row"
                   disabled={!activeTab || activeTab.isStartPage}
                   onClick={() => {
-                    setPendingHiddenZones([...activeHiddenZones]);
-                    setDistractionSelectMode(true);
                     setPageMenuOpen(false);
+                    if (androidBridge) {
+                      androidBridge.startHideDistractions();
+                    } else {
+                      setPendingHiddenZones([...activeHiddenZones]);
+                      setDistractionSelectMode(true);
+                    }
                   }}
                 >
                   <span>Hide Distracting Items</span>
@@ -2284,8 +2303,12 @@ export const App: React.FC = () => {
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!spotlightQuery.trim()) return;
-                  addTab(false, spotlightQuery);
-                  setSpotlightOpen(false);
+                  if (androidBridge && activeTab && !activeTab.isStartPage) {
+                    androidBridge.findOnPage(spotlightQuery);
+                  } else {
+                    addTab(false, spotlightQuery);
+                    setSpotlightOpen(false);
+                  }
                 }}
               >
                 <Search size={16} style={{ color: 'var(--text-secondary)' }} />
@@ -2294,10 +2317,43 @@ export const App: React.FC = () => {
                   autoFocus
                   className="mob-url-input"
                   value={spotlightQuery}
-                  onChange={(e) => setSpotlightQuery(e.target.value)}
+                  onChange={(e) => {
+                    setSpotlightQuery(e.target.value);
+                    if (androidBridge && activeTab && !activeTab.isStartPage) {
+                      androidBridge.findOnPage(e.target.value);
+                    }
+                  }}
                   placeholder="Find on page, search web, or open URL..."
                 />
               </form>
+              {androidBridge && activeTab && !activeTab.isStartPage && spotlightQuery.trim() && (
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="mob-pill"
+                    onClick={() => androidBridge.findNext(false)}
+                  >
+                    Previous Match
+                  </button>
+                  <button
+                    type="button"
+                    className="mob-pill primary"
+                    onClick={() => androidBridge.findNext(true)}
+                  >
+                    Next Match
+                  </button>
+                  <button
+                    type="button"
+                    className="mob-pill"
+                    onClick={() => {
+                      addTab(false, spotlightQuery);
+                      setSpotlightOpen(false);
+                    }}
+                  >
+                    Search in New Tab
+                  </button>
+                </div>
+              )}
               {spotlightSuggestions.map((item) => (
                 <button
                   key={item.url}
@@ -2568,6 +2624,14 @@ export const App: React.FC = () => {
                         type="checkbox"
                         checked={state.settings.showFavoritesOnHome}
                         onChange={(e) => updateSettings({ showFavoritesOnHome: e.target.checked })}
+                      />
+                    </label>
+                    <label className="mob-setting-row">
+                      <span>Show Recents on Home Page</span>
+                      <input
+                        type="checkbox"
+                        checked={state.settings.showRecentsOnHome}
+                        onChange={(e) => updateSettings({ showRecentsOnHome: e.target.checked })}
                       />
                     </label>
                     <label className="mob-setting-row">

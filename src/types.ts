@@ -129,6 +129,7 @@ export interface MobileSettings {
   appLockPin: string;
   spotlightEnabled: boolean;
   showFavoritesOnHome: boolean;
+  showRecentsOnHome: boolean;
   sessionRestore: boolean;
   hideToolbar: boolean;
   autoFillCredentials: boolean;

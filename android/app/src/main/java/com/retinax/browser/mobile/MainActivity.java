@@ -43,9 +43,40 @@ public class MainActivity extends BridgeActivity {
     private static final Set<String> TRACKER_HOSTS = new HashSet<>(Arrays.asList(
         "doubleclick.net", "googlesyndication.com", "googleadservices.com", "google-analytics.com",
         "googletagmanager.com", "connect.facebook.net", "adservice.google.com", "ads.youtube.com",
-        "taboola.com", "outbrain.com", "scorecardresearch.com", "quantserve.com", "criteo.com",
-        "pubmatic.com", "rubiconproject.com", "openx.net", "adnxs.com", "adsrvr.org"
+        "imasdk.googleapis.com", "taboola.com", "outbrain.com", "scorecardresearch.com",
+        "quantserve.com", "criteo.com", "pubmatic.com", "rubiconproject.com", "openx.net",
+        "adnxs.com", "adsrvr.org", "amazon-adsystem.com", "moatads.com", "media.net",
+        "mgid.com", "revcontent.com", "propellerads.com", "popads.net", "popcash.net",
+        "exoclick.com", "adsterra.com", "ads.twitter.com", "analytics.tiktok.com",
+        "pixel.facebook.com", "bat.bing.com", "adroll.com", "bidswitch.net",
+        "casalemedia.com", "indexww.com", "lijit.com", "sharethrough.com", "smartadserver.com",
+        "spotxchange.com", "yieldmo.com", "33across.com", "zemanta.com", "adform.net",
+        "hotjar.com", "clarity.ms", "mixpanel.com", "segment.io", "amplitude.com"
     ));
+
+    private static boolean isAdOrTrackerUrl(String urlStr, String host, boolean blockYt) {
+        if (host != null) {
+            String lower = host.toLowerCase();
+            if (lower.startsWith("adservice.google.")) return true;
+            for (String blocked : TRACKER_HOSTS) {
+                if (lower.equals(blocked) || lower.endsWith("." + blocked)) {
+                    return true;
+                }
+            }
+        }
+        if (urlStr != null) {
+            String u = urlStr.toLowerCase();
+            if (u.contains("/pagead/") || u.contains("/ptracking") || u.contains("/api/stats/ads") ||
+                u.contains("/adserver") || u.contains("/prebid") || u.contains("/popunder")) {
+                return true;
+            }
+            if (blockYt && (u.contains("/youtubei/v1/player/ad_break") || u.contains("/get_midroll_info") ||
+                u.contains("&oad=") || u.contains("?oad=") || u.contains("ad_type="))) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private WebView pageWebView;
     private boolean adGhostEnabled = true;
@@ -95,22 +126,25 @@ public class MainActivity extends BridgeActivity {
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                if (!reducePrivacyForSite && (trackerBlocking || adGhostEnabled)) {
+                if (!reducePrivacyForSite && (trackerBlocking || adGhostEnabled || ytAdBlockEnabled)) {
+                    String urlStr = request.getUrl().toString();
                     String host = request.getUrl().getHost();
-                    if (host != null) {
-                        String lower = host.toLowerCase();
-                        for (String blocked : TRACKER_HOSTS) {
-                            if (lower.equals(blocked) || lower.endsWith("." + blocked)) {
-                                return new WebResourceResponse(
-                                    "text/plain",
-                                    "utf-8",
-                                    new ByteArrayInputStream(new byte[0])
-                                );
-                            }
-                        }
+                    if (isAdOrTrackerUrl(urlStr, host, ytAdBlockEnabled)) {
+                        return new WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            new ByteArrayInputStream(new byte[0])
+                        );
                     }
                 }
                 return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                super.doUpdateVisitedHistory(view, url, isReload);
+                applyHiddenCssAndAdGhost();
+                emitPageEvent("navigated", url, view.getTitle(), view.canGoBack(), view.canGoForward());
             }
 
             @Override
@@ -196,7 +230,10 @@ public class MainActivity extends BridgeActivity {
             JSONArray arr = new JSONArray(hiddenSelectorsJson);
             StringBuilder css = new StringBuilder();
             if (!reducePrivacyForSite && adGhostEnabled) {
-                css.append("[id*='ad_'],[class*='ad-banner'],.adsbygoogle,ytd-ad-slot-renderer{display:none!important;}");
+                css.append("[id*='google_ads'],[id*='ad-slot'],[id*='ad_slot'],[class*='ad-banner'],[class*='ad_banner'],[data-ad-slot],[aria-label='Advertisement'],ins.adsbygoogle,iframe[src*='doubleclick'],iframe[src*='googlesyndication'],iframe[src*='adservice']{display:none!important;visibility:hidden!important;}");
+            }
+            if (!reducePrivacyForSite && ytAdBlockEnabled) {
+                css.append("ytd-ad-slot-renderer,ytd-banner-promo-renderer,ytd-display-ad-renderer,ytm-promoted-sparkles-web-renderer,ytm-promoted-sparkles-text-search-renderer,ytm-companion-ad-renderer,ytm-statement-banner-renderer,#player-ads,.ytp-ad-module,.ytp-ad-overlay-container,.ytp-ad-player-overlay,.ytp-ad-skip-button-container,.ytp-ad-text,.ytp-ad-preview-container{display:none!important;visibility:hidden!important;}");
             }
             for (int i = 0; i < arr.length(); i++) {
                 String sel = arr.optString(i, "");
@@ -205,8 +242,12 @@ public class MainActivity extends BridgeActivity {
                 }
             }
             if (css.length() > 0) {
-                String js = "(() => { let s=document.getElementById('__dot_mob_css'); if(!s){s=document.createElement('style');s.id='__dot_mob_css';document.head.appendChild(s);} s.textContent=" + JSONObject.quote(css.toString()) + "; })();";
+                String js = "(() => { let s=document.getElementById('__dot_mob_css'); if(!s){s=document.createElement('style');s.id='__dot_mob_css';(document.head||document.documentElement).appendChild(s);} s.textContent=" + JSONObject.quote(css.toString()) + "; })();";
                 pageWebView.evaluateJavascript(js, null);
+            }
+            if (!reducePrivacyForSite && ytAdBlockEnabled) {
+                String ytJs = "(() => { if(window.__dotYtAdGuard) return; const host=location.hostname; if(!host.includes('youtube.com') && !host.includes('youtu.be')) return; window.__dotYtAdGuard = setInterval(() => { try { const player=document.querySelector('.html5-video-player'); const video=document.querySelector('video'); if(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) { if(video && isFinite(video.duration) && video.duration > 0) { video.muted=true; video.currentTime = video.duration; } const skip=document.querySelector('.ytp-ad-skip-button,.ytp-skip-ad-button,.ytp-ad-skip-button-modern'); if(skip) skip.click(); } } catch(e){} }, 350); })();";
+                pageWebView.evaluateJavascript(ytJs, null);
             }
         } catch (Exception ignored) {
         }
@@ -270,11 +311,47 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
-        public void setDesktopMode(boolean desktop) {
+        public void setDesktopMode(boolean desktop, String targetUrl) {
             runOnUiThread(() -> {
                 if (pageWebView == null) return;
                 pageWebView.getSettings().setUserAgentString(desktop ? DESKTOP_UA : MOBILE_UA);
-                pageWebView.reload();
+                if (targetUrl != null && !targetUrl.isEmpty()) {
+                    pageWebView.loadUrl(targetUrl);
+                } else {
+                    pageWebView.reload();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void clearGhostData() {
+            runOnUiThread(() -> {
+                if (pageWebView != null) {
+                    pageWebView.clearHistory();
+                    pageWebView.clearCache(true);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void startHideDistractions() {
+            runOnUiThread(() -> {
+                if (pageWebView == null) return;
+                String js = "(() => { if(window.__dotZapCancel) window.__dotZapCancel(); " +
+                    "let st=document.getElementById('__dot_zap_st'); if(!st){st=document.createElement('style');st.id='__dot_zap_st';st.textContent='.__dot_zap_h{outline:2px dashed #0a84ff!important;background:rgba(10,132,255,0.12)!important;}';(document.head||document.documentElement).appendChild(st);} " +
+                    "const bar=document.createElement('div'); bar.id='__dot_zap_bar'; Object.assign(bar.style,{position:'fixed',top:'10px',left:'50%',transform:'translateX(-50%)',zIndex:'2147483647',padding:'6px 10px 6px 14px',borderRadius:'999px',background:'rgba(18,22,34,0.95)',color:'#fff',fontSize:'12px',fontFamily:'sans-serif',display:'flex',alignItems:'center',gap:'8px',boxShadow:'0 8px 24px rgba(0,0,0,0.4)',border:'1px solid rgba(255,255,255,0.22)'}); " +
+                    "const lbl=document.createElement('span'); lbl.textContent='Tap items to hide (0)'; " +
+                    "const done=document.createElement('button'); done.textContent='\\u2713 Done'; Object.assign(done.style,{border:'none',borderRadius:'999px',padding:'4px 10px',background:'#0a84ff',color:'#fff',fontWeight:'700',fontSize:'11.5px'}); " +
+                    "const cancel=document.createElement('button'); cancel.textContent='\\u2715 Cancel'; Object.assign(cancel.style,{border:'1px solid rgba(255,255,255,0.25)',borderRadius:'999px',padding:'4px 10px',background:'transparent',color:'#ff6961',fontWeight:'600',fontSize:'11.5px'}); " +
+                    "bar.appendChild(lbl); bar.appendChild(done); bar.appendChild(cancel); document.body.appendChild(bar); " +
+                    "const pending=[]; const mkSel=(el)=>{ if(!el||el.nodeType!==1)return ''; if(el.id&&/^[A-Za-z][\\w-]*$/.test(el.id))return '#'+CSS.escape(el.id); const p=[]; let c=el; while(c&&c.nodeType===1&&c!==document.body&&c!==document.documentElement){ let s=c.tagName.toLowerCase(); const sib=c.parentElement?Array.from(c.parentElement.children).filter(x=>x.tagName===c.tagName):[]; if(sib.length>1)s+=':nth-of-type('+(sib.indexOf(c)+1)+')'; p.unshift(s); c=c.parentElement; } return p.join(' > '); }; " +
+                    "const onTap=(e)=>{ const t=e.target; if(bar.contains(t))return; e.preventDefault(); e.stopPropagation(); if(!t||t===document.body||t===document.documentElement)return; const sel=mkSel(t); const pd=t.style.getPropertyValue('display'); t.style.setProperty('display','none','important'); if(sel){pending.push({el:t,sel,pd}); lbl.textContent='Tap items to hide ('+pending.length+')';} }; " +
+                    "const cleanup=()=>{ document.removeEventListener('click',onTap,true); bar.remove(); st.remove(); delete window.__dotZapCancel; }; " +
+                    "const doCancel=()=>{ for(const i of pending){ if(i.pd)i.el.style.setProperty('display',i.pd); else i.el.style.removeProperty('display'); } cleanup(); }; " +
+                    "const doDone=()=>{ const sels=pending.map(i=>i.sel); cleanup(); window.__dotPendingZap=sels; }; " +
+                    "done.onclick=(e)=>{e.stopPropagation();doDone();}; cancel.onclick=(e)=>{e.stopPropagation();doCancel();}; window.__dotZapCancel=doCancel; " +
+                    "document.addEventListener('click',onTap,true); })();";
+                pageWebView.evaluateJavascript(js, null);
             });
         }
 
