@@ -4270,15 +4270,16 @@ export const App: React.FC = () => {
                           type="button"
                           className="mob-pill primary"
                           onClick={() => {
-                            if (androidBridge && updateStatus.downloadUrl?.toLowerCase().endsWith('.apk')) {
+                            if (androidBridge && updateStatus.downloadUrl?.toLowerCase().includes('.apk')) {
                               setUpdateStatus((prev) => ({
                                 ...prev,
                                 phase: 'downloading',
                                 progressPercent: 0
                               }));
                               androidBridge.downloadAndInstallUpdate(updateStatus.downloadUrl);
-                            } else {
-                              window.open(updateStatus.downloadUrl, '_blank', 'noopener,noreferrer');
+                            } else if (updateStatus.downloadUrl) {
+                              addTab(false, updateStatus.downloadUrl);
+                              setSettingsOpen(false);
                             }
                           }}
                         >
