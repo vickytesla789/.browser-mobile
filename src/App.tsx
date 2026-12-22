@@ -49,7 +49,32 @@ import {
   SearchEngineId
 } from './types';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '2.0.0';
+
+interface DotAndroidNativeBridge {
+  loadUrl: (url: string) => void;
+  reload: () => void;
+  goBack: () => void;
+  goForward: () => void;
+  setVisible: (visible: boolean, topCssPx: number, bottomCssPx: number) => void;
+  setDesktopMode: (desktop: boolean) => void;
+  setZoom: (percent: number) => void;
+  setPrivacySettings: (
+    adGhost: boolean,
+    ytAdBlock: boolean,
+    trackerBlock: boolean,
+    reducePrivacy: boolean
+  ) => void;
+  setHiddenSelectors: (selectorsJson: string) => void;
+  findOnPage: (query: string) => void;
+  findNext: (forward: boolean) => void;
+  getChromiumVersion: () => string;
+}
+
+function getAndroidBridge(): DotAndroidNativeBridge | null {
+  if (typeof window === 'undefined') return null;
+  return (window as unknown as { DotAndroidBridge?: DotAndroidNativeBridge }).DotAndroidBridge ?? null;
+}
 const GITHUB_RELEASE_API = 'https://api.github.com/repos/vickytesla789/.browser-mobile/releases/latest';
 
 const STORAGE_KEY = 'dot_browser_mobile_app_v4';
@@ -318,6 +343,11 @@ export const App: React.FC = () => {
   const [blockedNotice, setBlockedNotice] = useState('');
   const [distractionSelectMode, setDistractionSelectMode] = useState(false);
   const [pendingHiddenZones, setPendingHiddenZones] = useState<string[]>([]);
+  const [nativeCanGoBack, setNativeCanGoBack] = useState(false);
+  const [nativeCanGoForward, setNativeCanGoForward] = useState(false);
+  const [nativeChromiumVersion] = useState<string>(() => getAndroidBridge()?.getChromiumVersion() || '');
+  const viewportHostRef = useRef<HTMLDivElement | null>(null);
+  const androidBridge = getAndroidBridge();
   const [privacyLocked, setPrivacyLocked] = useState<boolean>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -387,13 +417,239 @@ export const App: React.FC = () => {
     const t = setTimeout(() => {
       checkForUpdates().catch(() => {});
     }, 3500);
-    return () => clearTimeout(t);
+    const [nativeCanGoBack, setNativeCanGoBack] = useState(false);
+  const [nativeCanGoForward, setNativeCanGoForward] = useState(false);
+  const [nativeChromiumVersion] = useState<string>(() => getAndroidBridge()?.getChromiumVersion() || '');
+  const viewportHostRef = useRef<HTMLDivElement | null>(null);
+  const androidBridge = getAndroidBridge();
+
+  useEffect(() => {
+    const win = window as unknown as {
+      __onAndroidPageEvent?: (ev: {
+        type: string;
+        url: string;
+        title: string;
+        canGoBack: boolean;
+        canGoForward: boolean;
+      }) => void;
+      __onAndroidDownload?: (filename: string, url: string) => void;
+    };
+    win.__onAndroidPageEvent = (ev) => {
+      setNativeCanGoBack(Boolean(ev.canGoBack));
+      setNativeCanGoForward(Boolean(ev.canGoForward));
+      if (!ev.url || ev.url === 'about:blank') return;
+      setState((prev) => ({
+        ...prev,
+        tabs: prev.tabs.map((t) =>
+          t.id === prev.activeTabId && !t.isStartPage
+            ? {
+                ...t,
+                url: ev.url,
+                title: ev.title || hostLabel(ev.url),
+                updatedAt: Date.now()
+              }
+            : t
+        )
+      }));
+    };
+    win.__onAndroidDownload = (filename, url) => {
+      startDownload(filename || 'download', url || '');
+    };
+    return () => {
+      delete win.__onAndroidPageEvent;
+      delete win.__onAndroidDownload;
+    };
+  }, []);
+
+  const hasAnyModalOverlay =
+    tabsOpen ||
+    pageMenuOpen ||
+    quickMenuOpen ||
+    historyOpen ||
+    downloadsOpen ||
+    websiteSettingsOpen ||
+    Boolean(tabActionsTargetId) ||
+    spotlightOpen ||
+    settingsOpen ||
+    privacyLocked ||
+    addFavoriteOpen ||
+    Boolean(favoriteActionTargetId) ||
+    distractionSelectMode;
+
+  useEffect(() => {
+    if (!androidBridge) return;
+    const showNativePage = Boolean(activeTab && !activeTab.isStartPage && !hasAnyModalOverlay);
+    if (!showNativePage) {
+      androidBridge.setVisible(false, 0, 0);
+      return;
+    }
+    const syncRect = () => {
+      const el = viewportHostRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const topPx = Math.max(0, Math.round(rect.top));
+      const bottomPx = Math.max(0, Math.round(window.innerHeight - rect.bottom));
+      androidBridge.setVisible(true, topPx, bottomPx);
+    };
+    const raf = requestAnimationFrame(syncRect);
+    return () => cancelAnimationFrame(raf);
+  }, [
+    androidBridge,
+    activeTab?.id,
+    activeTab?.isStartPage,
+    hasAnyModalOverlay,
+    state.settings.barPosition,
+    state.settings.hideToolbar,
+    isTablet,
+    viewportWidth
+  ]);
+
+  useEffect(() => {
+    if (!androidBridge || !activeTab || activeTab.isStartPage) return;
+    androidBridge.loadUrl(activeTab.url);
+  }, [androidBridge, activeTab?.id, activeTab?.url, activeTab?.isStartPage]);
+
+  useEffect(() => {
+    if (!androidBridge) return;
+    androidBridge.setPrivacySettings(
+      state.settings.adGhostEnabled,
+      state.settings.youtubeAdBlockEnabled,
+      state.settings.trackerBlocking,
+      activeSiteSettings.reducePrivacyProtections
+    );
+  }, [
+    androidBridge,
+    state.settings.adGhostEnabled,
+    state.settings.youtubeAdBlockEnabled,
+    state.settings.trackerBlocking,
+    activeSiteSettings.reducePrivacyProtections
+  ]);
+
+  useEffect(() => {
+    if (!androidBridge || !activeTab || activeTab.isStartPage) return;
+    androidBridge.setZoom(activeTab.zoomPercent || 100);
+  }, [androidBridge, activeTab?.id, activeTab?.zoomPercent, activeTab?.isStartPage]);
+
+  return () => clearTimeout(t);
   }, []);
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    const [nativeCanGoBack, setNativeCanGoBack] = useState(false);
+  const [nativeCanGoForward, setNativeCanGoForward] = useState(false);
+  const [nativeChromiumVersion] = useState<string>(() => getAndroidBridge()?.getChromiumVersion() || '');
+  const viewportHostRef = useRef<HTMLDivElement | null>(null);
+  const androidBridge = getAndroidBridge();
+
+  useEffect(() => {
+    const win = window as unknown as {
+      __onAndroidPageEvent?: (ev: {
+        type: string;
+        url: string;
+        title: string;
+        canGoBack: boolean;
+        canGoForward: boolean;
+      }) => void;
+      __onAndroidDownload?: (filename: string, url: string) => void;
+    };
+    win.__onAndroidPageEvent = (ev) => {
+      setNativeCanGoBack(Boolean(ev.canGoBack));
+      setNativeCanGoForward(Boolean(ev.canGoForward));
+      if (!ev.url || ev.url === 'about:blank') return;
+      setState((prev) => ({
+        ...prev,
+        tabs: prev.tabs.map((t) =>
+          t.id === prev.activeTabId && !t.isStartPage
+            ? {
+                ...t,
+                url: ev.url,
+                title: ev.title || hostLabel(ev.url),
+                updatedAt: Date.now()
+              }
+            : t
+        )
+      }));
+    };
+    win.__onAndroidDownload = (filename, url) => {
+      startDownload(filename || 'download', url || '');
+    };
+    return () => {
+      delete win.__onAndroidPageEvent;
+      delete win.__onAndroidDownload;
+    };
+  }, []);
+
+  const hasAnyModalOverlay =
+    tabsOpen ||
+    pageMenuOpen ||
+    quickMenuOpen ||
+    historyOpen ||
+    downloadsOpen ||
+    websiteSettingsOpen ||
+    Boolean(tabActionsTargetId) ||
+    spotlightOpen ||
+    settingsOpen ||
+    privacyLocked ||
+    addFavoriteOpen ||
+    Boolean(favoriteActionTargetId) ||
+    distractionSelectMode;
+
+  useEffect(() => {
+    if (!androidBridge) return;
+    const showNativePage = Boolean(activeTab && !activeTab.isStartPage && !hasAnyModalOverlay);
+    if (!showNativePage) {
+      androidBridge.setVisible(false, 0, 0);
+      return;
+    }
+    const syncRect = () => {
+      const el = viewportHostRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const topPx = Math.max(0, Math.round(rect.top));
+      const bottomPx = Math.max(0, Math.round(window.innerHeight - rect.bottom));
+      androidBridge.setVisible(true, topPx, bottomPx);
+    };
+    const raf = requestAnimationFrame(syncRect);
+    return () => cancelAnimationFrame(raf);
+  }, [
+    androidBridge,
+    activeTab?.id,
+    activeTab?.isStartPage,
+    hasAnyModalOverlay,
+    state.settings.barPosition,
+    state.settings.hideToolbar,
+    isTablet,
+    viewportWidth
+  ]);
+
+  useEffect(() => {
+    if (!androidBridge || !activeTab || activeTab.isStartPage) return;
+    androidBridge.loadUrl(activeTab.url);
+  }, [androidBridge, activeTab?.id, activeTab?.url, activeTab?.isStartPage]);
+
+  useEffect(() => {
+    if (!androidBridge) return;
+    androidBridge.setPrivacySettings(
+      state.settings.adGhostEnabled,
+      state.settings.youtubeAdBlockEnabled,
+      state.settings.trackerBlocking,
+      activeSiteSettings.reducePrivacyProtections
+    );
+  }, [
+    androidBridge,
+    state.settings.adGhostEnabled,
+    state.settings.youtubeAdBlockEnabled,
+    state.settings.trackerBlocking,
+    activeSiteSettings.reducePrivacyProtections
+  ]);
+
+  useEffect(() => {
+    if (!androidBridge || !activeTab || activeTab.isStartPage) return;
+    androidBridge.setZoom(activeTab.zoomPercent || 100);
+  }, [androidBridge, activeTab?.id, activeTab?.zoomPercent, activeTab?.isStartPage]);
+
+  return () => window.removeEventListener('resize', onResize);
   }, []);
 
   useEffect(() => {
@@ -422,7 +678,120 @@ export const App: React.FC = () => {
         })
       }));
     }, 350);
-    return () => clearInterval(timer);
+    const [nativeCanGoBack, setNativeCanGoBack] = useState(false);
+  const [nativeCanGoForward, setNativeCanGoForward] = useState(false);
+  const [nativeChromiumVersion] = useState<string>(() => getAndroidBridge()?.getChromiumVersion() || '');
+  const viewportHostRef = useRef<HTMLDivElement | null>(null);
+  const androidBridge = getAndroidBridge();
+
+  useEffect(() => {
+    const win = window as unknown as {
+      __onAndroidPageEvent?: (ev: {
+        type: string;
+        url: string;
+        title: string;
+        canGoBack: boolean;
+        canGoForward: boolean;
+      }) => void;
+      __onAndroidDownload?: (filename: string, url: string) => void;
+    };
+    win.__onAndroidPageEvent = (ev) => {
+      setNativeCanGoBack(Boolean(ev.canGoBack));
+      setNativeCanGoForward(Boolean(ev.canGoForward));
+      if (!ev.url || ev.url === 'about:blank') return;
+      setState((prev) => ({
+        ...prev,
+        tabs: prev.tabs.map((t) =>
+          t.id === prev.activeTabId && !t.isStartPage
+            ? {
+                ...t,
+                url: ev.url,
+                title: ev.title || hostLabel(ev.url),
+                updatedAt: Date.now()
+              }
+            : t
+        )
+      }));
+    };
+    win.__onAndroidDownload = (filename, url) => {
+      startDownload(filename || 'download', url || '');
+    };
+    return () => {
+      delete win.__onAndroidPageEvent;
+      delete win.__onAndroidDownload;
+    };
+  }, []);
+
+  const hasAnyModalOverlay =
+    tabsOpen ||
+    pageMenuOpen ||
+    quickMenuOpen ||
+    historyOpen ||
+    downloadsOpen ||
+    websiteSettingsOpen ||
+    Boolean(tabActionsTargetId) ||
+    spotlightOpen ||
+    settingsOpen ||
+    privacyLocked ||
+    addFavoriteOpen ||
+    Boolean(favoriteActionTargetId) ||
+    distractionSelectMode;
+
+  useEffect(() => {
+    if (!androidBridge) return;
+    const showNativePage = Boolean(activeTab && !activeTab.isStartPage && !hasAnyModalOverlay);
+    if (!showNativePage) {
+      androidBridge.setVisible(false, 0, 0);
+      return;
+    }
+    const syncRect = () => {
+      const el = viewportHostRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const topPx = Math.max(0, Math.round(rect.top));
+      const bottomPx = Math.max(0, Math.round(window.innerHeight - rect.bottom));
+      androidBridge.setVisible(true, topPx, bottomPx);
+    };
+    const raf = requestAnimationFrame(syncRect);
+    return () => cancelAnimationFrame(raf);
+  }, [
+    androidBridge,
+    activeTab?.id,
+    activeTab?.isStartPage,
+    hasAnyModalOverlay,
+    state.settings.barPosition,
+    state.settings.hideToolbar,
+    isTablet,
+    viewportWidth
+  ]);
+
+  useEffect(() => {
+    if (!androidBridge || !activeTab || activeTab.isStartPage) return;
+    androidBridge.loadUrl(activeTab.url);
+  }, [androidBridge, activeTab?.id, activeTab?.url, activeTab?.isStartPage]);
+
+  useEffect(() => {
+    if (!androidBridge) return;
+    androidBridge.setPrivacySettings(
+      state.settings.adGhostEnabled,
+      state.settings.youtubeAdBlockEnabled,
+      state.settings.trackerBlocking,
+      activeSiteSettings.reducePrivacyProtections
+    );
+  }, [
+    androidBridge,
+    state.settings.adGhostEnabled,
+    state.settings.youtubeAdBlockEnabled,
+    state.settings.trackerBlocking,
+    activeSiteSettings.reducePrivacyProtections
+  ]);
+
+  useEffect(() => {
+    if (!androidBridge || !activeTab || activeTab.isStartPage) return;
+    androidBridge.setZoom(activeTab.zoomPercent || 100);
+  }, [androidBridge, activeTab?.id, activeTab?.zoomPercent, activeTab?.isStartPage]);
+
+  return () => clearInterval(timer);
   }, [state.downloads]);
 
   const containerTabs = useMemo(
@@ -750,6 +1119,7 @@ export const App: React.FC = () => {
         : prev.siteSettings
     }));
     setReloadNonce((n) => n + 1);
+    androidBridge?.setDesktopMode(nextDesktop);
   };
 
   const changePageZoom = (delta: number) => {
@@ -984,7 +1354,10 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="mob-icon-btn"
-            onClick={() => setReloadNonce((n) => n + 1)}
+            onClick={() => {
+              if (androidBridge) androidBridge.reload();
+              else setReloadNonce((n) => n + 1);
+            }}
             aria-label="Reload page"
           >
             <RotateCw size={18} />
@@ -996,8 +1369,11 @@ export const App: React.FC = () => {
         <button
           type="button"
           className="mob-icon-btn"
-          disabled={!canGoBack}
-          onClick={goBack}
+          disabled={androidBridge ? !nativeCanGoBack : !canGoBack}
+          onClick={() => {
+            if (androidBridge) androidBridge.goBack();
+            else goBack();
+          }}
           aria-label="Back"
         >
           <ArrowLeft size={20} />
@@ -1005,8 +1381,11 @@ export const App: React.FC = () => {
         <button
           type="button"
           className="mob-icon-btn"
-          disabled={!canGoForward}
-          onClick={goForward}
+          disabled={androidBridge ? !nativeCanGoForward : !canGoForward}
+          onClick={() => {
+            if (androidBridge) androidBridge.goForward();
+            else goForward();
+          }}
           aria-label="Forward"
         >
           <ArrowRight size={20} />
@@ -1148,6 +1527,113 @@ export const App: React.FC = () => {
       window.removeEventListener('beforeunload', handleAppClose);
     };
   }, [state, activeTab?.isPrivate, activeTab?.isGhost]);
+
+  useEffect(() => {
+    const win = window as unknown as {
+      __onAndroidPageEvent?: (ev: {
+        type: string;
+        url: string;
+        title: string;
+        canGoBack: boolean;
+        canGoForward: boolean;
+      }) => void;
+      __onAndroidDownload?: (filename: string, url: string) => void;
+    };
+    win.__onAndroidPageEvent = (ev) => {
+      setNativeCanGoBack(Boolean(ev.canGoBack));
+      setNativeCanGoForward(Boolean(ev.canGoForward));
+      if (!ev.url || ev.url === 'about:blank') return;
+      setState((prev) => ({
+        ...prev,
+        tabs: prev.tabs.map((t) =>
+          t.id === prev.activeTabId && !t.isStartPage
+            ? {
+                ...t,
+                url: ev.url,
+                title: ev.title || hostLabel(ev.url),
+                updatedAt: Date.now()
+              }
+            : t
+        )
+      }));
+    };
+    win.__onAndroidDownload = (filename, url) => {
+      startDownload(filename || 'download', url || '');
+    };
+    return () => {
+      delete win.__onAndroidPageEvent;
+      delete win.__onAndroidDownload;
+    };
+  }, []);
+
+  const hasAnyModalOverlay =
+    tabsOpen ||
+    pageMenuOpen ||
+    quickMenuOpen ||
+    historyOpen ||
+    downloadsOpen ||
+    websiteSettingsOpen ||
+    Boolean(tabActionsTargetId) ||
+    spotlightOpen ||
+    settingsOpen ||
+    privacyLocked ||
+    addFavoriteOpen ||
+    Boolean(favoriteActionTargetId) ||
+    distractionSelectMode;
+
+  useEffect(() => {
+    if (!androidBridge) return;
+    const showNativePage = Boolean(activeTab && !activeTab.isStartPage && !hasAnyModalOverlay);
+    if (!showNativePage) {
+      androidBridge.setVisible(false, 0, 0);
+      return;
+    }
+    const syncRect = () => {
+      const el = viewportHostRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const topPx = Math.max(0, Math.round(rect.top));
+      const bottomPx = Math.max(0, Math.round(window.innerHeight - rect.bottom));
+      androidBridge.setVisible(true, topPx, bottomPx);
+    };
+    const raf = requestAnimationFrame(syncRect);
+    return () => cancelAnimationFrame(raf);
+  }, [
+    androidBridge,
+    activeTab?.id,
+    activeTab?.isStartPage,
+    hasAnyModalOverlay,
+    state.settings.barPosition,
+    state.settings.hideToolbar,
+    isTablet,
+    viewportWidth
+  ]);
+
+  useEffect(() => {
+    if (!androidBridge || !activeTab || activeTab.isStartPage) return;
+    androidBridge.loadUrl(activeTab.url);
+  }, [androidBridge, activeTab?.id, activeTab?.url, activeTab?.isStartPage]);
+
+  useEffect(() => {
+    if (!androidBridge) return;
+    androidBridge.setPrivacySettings(
+      state.settings.adGhostEnabled,
+      state.settings.youtubeAdBlockEnabled,
+      state.settings.trackerBlocking,
+      activeSiteSettings.reducePrivacyProtections
+    );
+  }, [
+    androidBridge,
+    state.settings.adGhostEnabled,
+    state.settings.youtubeAdBlockEnabled,
+    state.settings.trackerBlocking,
+    activeSiteSettings.reducePrivacyProtections
+  ]);
+
+  useEffect(() => {
+    if (!androidBridge || !activeTab || activeTab.isStartPage) return;
+    androidBridge.setZoom(activeTab.zoomPercent || 100);
+  }, [androidBridge, activeTab?.id, activeTab?.zoomPercent, activeTab?.isStartPage]);
 
   const handleBiometricUnlock = async () => {
     setUnlockError('');
@@ -1414,7 +1900,8 @@ export const App: React.FC = () => {
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {activeTab?.hideDistractions ? 'Distractions Hidden • ' : ''}
                 {activeTab?.isDesktopSite ? 'Desktop Site • ' : ''}
-                {activeTab?.url}
+                {activeSiteSettings.reducePrivacyProtections ? 'Reduced Privacy • ' : ''}
+                {hostLabel(activeTab?.url || '')}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                 <button
@@ -1425,36 +1912,153 @@ export const App: React.FC = () => {
                 >
                   Actions <ChevronDown size={12} />
                 </button>
-                <button
-                  type="button"
-                  className="mob-pill primary"
-                  style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
-                  onClick={() => activeTab && window.open(activeTab.url, '_blank', 'noopener,noreferrer')}
-                >
-                  <ExternalLink size={12} />
-                  External
-                </button>
+                {!androidBridge && (
+                  <button
+                    type="button"
+                    className="mob-pill primary"
+                    style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
+                    onClick={() => activeTab && window.open(activeTab.url, '_blank', 'noopener,noreferrer')}
+                  >
+                    <ExternalLink size={12} />
+                    External
+                  </button>
+                )}
               </div>
             </div>
-            <div className="mob-iframe-wrap">
-              <iframe
-                key={`${activeTab?.id}-${activeTab?.url}-${reloadNonce}`}
-                src={activeTab?.url}
-                title={activeTab?.title ?? 'Web Page'}
-                className="mob-iframe"
-                style={{
-                  transform: `scale(${(activeTab?.zoomPercent || 100) / 100})`,
-                  width: `${10000 / (activeTab?.zoomPercent || 100)}%`,
-                  height: `${10000 / (activeTab?.zoomPercent || 100)}%`
-                }}
-                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
-              />
+            <div ref={viewportHostRef} className="mob-iframe-wrap">
+              {!androidBridge && (
+                <iframe
+                  key={`${activeTab?.id}-${activeTab?.url}-${reloadNonce}`}
+                  src={activeTab?.url}
+                  title={activeTab?.title ?? 'Web Page'}
+                  className="mob-iframe"
+                  style={{
+                    transform: `scale(${(activeTab?.zoomPercent || 100) / 100})`,
+                    width: `${10000 / (activeTab?.zoomPercent || 100)}%`,
+                    height: `${10000 / (activeTab?.zoomPercent || 100)}%`
+                  }}
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
+                />
+              )}
               {/* Committed hidden distraction masks */}
               {!distractionSelectMode &&
                 activeHiddenZones.map((zoneId) => {
                   const zone = DISTRACTION_ZONES.find((z) => z.id === zoneId);
                   if (!zone) return null;
-                  return (
+                  const [nativeCanGoBack, setNativeCanGoBack] = useState(false);
+  const [nativeCanGoForward, setNativeCanGoForward] = useState(false);
+  const [nativeChromiumVersion] = useState<string>(() => getAndroidBridge()?.getChromiumVersion() || '');
+  const viewportHostRef = useRef<HTMLDivElement | null>(null);
+  const androidBridge = getAndroidBridge();
+
+  useEffect(() => {
+    const win = window as unknown as {
+      __onAndroidPageEvent?: (ev: {
+        type: string;
+        url: string;
+        title: string;
+        canGoBack: boolean;
+        canGoForward: boolean;
+      }) => void;
+      __onAndroidDownload?: (filename: string, url: string) => void;
+    };
+    win.__onAndroidPageEvent = (ev) => {
+      setNativeCanGoBack(Boolean(ev.canGoBack));
+      setNativeCanGoForward(Boolean(ev.canGoForward));
+      if (!ev.url || ev.url === 'about:blank') return;
+      setState((prev) => ({
+        ...prev,
+        tabs: prev.tabs.map((t) =>
+          t.id === prev.activeTabId && !t.isStartPage
+            ? {
+                ...t,
+                url: ev.url,
+                title: ev.title || hostLabel(ev.url),
+                updatedAt: Date.now()
+              }
+            : t
+        )
+      }));
+    };
+    win.__onAndroidDownload = (filename, url) => {
+      startDownload(filename || 'download', url || '');
+    };
+    return () => {
+      delete win.__onAndroidPageEvent;
+      delete win.__onAndroidDownload;
+    };
+  }, []);
+
+  const hasAnyModalOverlay =
+    tabsOpen ||
+    pageMenuOpen ||
+    quickMenuOpen ||
+    historyOpen ||
+    downloadsOpen ||
+    websiteSettingsOpen ||
+    Boolean(tabActionsTargetId) ||
+    spotlightOpen ||
+    settingsOpen ||
+    privacyLocked ||
+    addFavoriteOpen ||
+    Boolean(favoriteActionTargetId) ||
+    distractionSelectMode;
+
+  useEffect(() => {
+    if (!androidBridge) return;
+    const showNativePage = Boolean(activeTab && !activeTab.isStartPage && !hasAnyModalOverlay);
+    if (!showNativePage) {
+      androidBridge.setVisible(false, 0, 0);
+      return;
+    }
+    const syncRect = () => {
+      const el = viewportHostRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const topPx = Math.max(0, Math.round(rect.top));
+      const bottomPx = Math.max(0, Math.round(window.innerHeight - rect.bottom));
+      androidBridge.setVisible(true, topPx, bottomPx);
+    };
+    const raf = requestAnimationFrame(syncRect);
+    return () => cancelAnimationFrame(raf);
+  }, [
+    androidBridge,
+    activeTab?.id,
+    activeTab?.isStartPage,
+    hasAnyModalOverlay,
+    state.settings.barPosition,
+    state.settings.hideToolbar,
+    isTablet,
+    viewportWidth
+  ]);
+
+  useEffect(() => {
+    if (!androidBridge || !activeTab || activeTab.isStartPage) return;
+    androidBridge.loadUrl(activeTab.url);
+  }, [androidBridge, activeTab?.id, activeTab?.url, activeTab?.isStartPage]);
+
+  useEffect(() => {
+    if (!androidBridge) return;
+    androidBridge.setPrivacySettings(
+      state.settings.adGhostEnabled,
+      state.settings.youtubeAdBlockEnabled,
+      state.settings.trackerBlocking,
+      activeSiteSettings.reducePrivacyProtections
+    );
+  }, [
+    androidBridge,
+    state.settings.adGhostEnabled,
+    state.settings.youtubeAdBlockEnabled,
+    state.settings.trackerBlocking,
+    activeSiteSettings.reducePrivacyProtections
+  ]);
+
+  useEffect(() => {
+    if (!androidBridge || !activeTab || activeTab.isStartPage) return;
+    androidBridge.setZoom(activeTab.zoomPercent || 100);
+  }, [androidBridge, activeTab?.id, activeTab?.zoomPercent, activeTab?.isStartPage]);
+
+  return (
                     <div
                       key={zone.id}
                       style={{
@@ -1519,7 +2123,120 @@ export const App: React.FC = () => {
                   </div>
                   {DISTRACTION_ZONES.map((zone) => {
                     const selected = pendingHiddenZones.includes(zone.id);
-                    return (
+                    const [nativeCanGoBack, setNativeCanGoBack] = useState(false);
+  const [nativeCanGoForward, setNativeCanGoForward] = useState(false);
+  const [nativeChromiumVersion] = useState<string>(() => getAndroidBridge()?.getChromiumVersion() || '');
+  const viewportHostRef = useRef<HTMLDivElement | null>(null);
+  const androidBridge = getAndroidBridge();
+
+  useEffect(() => {
+    const win = window as unknown as {
+      __onAndroidPageEvent?: (ev: {
+        type: string;
+        url: string;
+        title: string;
+        canGoBack: boolean;
+        canGoForward: boolean;
+      }) => void;
+      __onAndroidDownload?: (filename: string, url: string) => void;
+    };
+    win.__onAndroidPageEvent = (ev) => {
+      setNativeCanGoBack(Boolean(ev.canGoBack));
+      setNativeCanGoForward(Boolean(ev.canGoForward));
+      if (!ev.url || ev.url === 'about:blank') return;
+      setState((prev) => ({
+        ...prev,
+        tabs: prev.tabs.map((t) =>
+          t.id === prev.activeTabId && !t.isStartPage
+            ? {
+                ...t,
+                url: ev.url,
+                title: ev.title || hostLabel(ev.url),
+                updatedAt: Date.now()
+              }
+            : t
+        )
+      }));
+    };
+    win.__onAndroidDownload = (filename, url) => {
+      startDownload(filename || 'download', url || '');
+    };
+    return () => {
+      delete win.__onAndroidPageEvent;
+      delete win.__onAndroidDownload;
+    };
+  }, []);
+
+  const hasAnyModalOverlay =
+    tabsOpen ||
+    pageMenuOpen ||
+    quickMenuOpen ||
+    historyOpen ||
+    downloadsOpen ||
+    websiteSettingsOpen ||
+    Boolean(tabActionsTargetId) ||
+    spotlightOpen ||
+    settingsOpen ||
+    privacyLocked ||
+    addFavoriteOpen ||
+    Boolean(favoriteActionTargetId) ||
+    distractionSelectMode;
+
+  useEffect(() => {
+    if (!androidBridge) return;
+    const showNativePage = Boolean(activeTab && !activeTab.isStartPage && !hasAnyModalOverlay);
+    if (!showNativePage) {
+      androidBridge.setVisible(false, 0, 0);
+      return;
+    }
+    const syncRect = () => {
+      const el = viewportHostRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const topPx = Math.max(0, Math.round(rect.top));
+      const bottomPx = Math.max(0, Math.round(window.innerHeight - rect.bottom));
+      androidBridge.setVisible(true, topPx, bottomPx);
+    };
+    const raf = requestAnimationFrame(syncRect);
+    return () => cancelAnimationFrame(raf);
+  }, [
+    androidBridge,
+    activeTab?.id,
+    activeTab?.isStartPage,
+    hasAnyModalOverlay,
+    state.settings.barPosition,
+    state.settings.hideToolbar,
+    isTablet,
+    viewportWidth
+  ]);
+
+  useEffect(() => {
+    if (!androidBridge || !activeTab || activeTab.isStartPage) return;
+    androidBridge.loadUrl(activeTab.url);
+  }, [androidBridge, activeTab?.id, activeTab?.url, activeTab?.isStartPage]);
+
+  useEffect(() => {
+    if (!androidBridge) return;
+    androidBridge.setPrivacySettings(
+      state.settings.adGhostEnabled,
+      state.settings.youtubeAdBlockEnabled,
+      state.settings.trackerBlocking,
+      activeSiteSettings.reducePrivacyProtections
+    );
+  }, [
+    androidBridge,
+    state.settings.adGhostEnabled,
+    state.settings.youtubeAdBlockEnabled,
+    state.settings.trackerBlocking,
+    activeSiteSettings.reducePrivacyProtections
+  ]);
+
+  useEffect(() => {
+    if (!androidBridge || !activeTab || activeTab.isStartPage) return;
+    androidBridge.setZoom(activeTab.zoomPercent || 100);
+  }, [androidBridge, activeTab?.id, activeTab?.zoomPercent, activeTab?.isStartPage]);
+
+  return (
                       <button
                         key={zone.id}
                         type="button"
@@ -1892,15 +2609,27 @@ export const App: React.FC = () => {
                     })
                   }
                 >
-                  <span>Reduce Privacy Protections</span>
-                  <ShieldAlert
-                    size={17}
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <ShieldAlert
+                      size={17}
+                      style={{
+                        color: activeSiteSettings.reducePrivacyProtections
+                          ? 'var(--warning)'
+                          : 'var(--text-secondary)'
+                      }}
+                    />
+                    <span>Reduce Privacy Protections</span>
+                  </span>
+                  <span
                     style={{
                       color: activeSiteSettings.reducePrivacyProtections
                         ? 'var(--warning)'
-                        : 'var(--text-secondary)'
+                        : 'var(--text-secondary)',
+                      fontWeight: activeSiteSettings.reducePrivacyProtections ? 700 : 500
                     }}
-                  />
+                  >
+                    {activeSiteSettings.reducePrivacyProtections ? 'On' : 'Off'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -3467,7 +4196,8 @@ export const App: React.FC = () => {
                   <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
                     <div style={{ fontWeight: 700, marginBottom: 2 }}>Build &amp; Engine Details</div>
                     <div><strong>UI Engine:</strong> React 19 + TypeScript</div>
-                    <div><strong>Runtime:</strong> Capacitor Android + System WebView</div>
+                    <div><strong>Rendering Engine:</strong> Chromium {nativeChromiumVersion || 'Android System WebView'}</div>
+                    <div><strong>Runtime:</strong> Capacitor Android + Native WebView</div>
                   </div>
                 </>
               )}
