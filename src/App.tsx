@@ -4489,7 +4489,41 @@ export const App: React.FC = () => {
 
                   <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', padding: '0 4px', display: 'flex', flexDirection: 'column', gap: 3 }}>
                     <div>This browser is made possible by open source software.</div>
-                    <div>Zetelium • Author: vicky • © 2026 Zetelium. All rights reserved.</div>
+                    <div>Zetelium • Author: Vicky • © 2026 Zetelium. All rights reserved.</div>
+                  </div>
+
+                  <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 700 }}>About, Feedback &amp; Support</div>
+                    <div style={{ fontSize: 12.5, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>Author</span>
+                      <span style={{ fontWeight: 600 }}>Vicky (Zetelium)</span>
+                    </div>
+                    <div style={{ fontSize: 12.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <div>
+                        <div style={{ fontWeight: 600 }}>Feedback</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>vigneshvyaasan@proton.me</div>
+                      </div>
+                      <a
+                        href="mailto:vigneshvyaasan@proton.me?subject=.BROWSER%20Mobile%20Feedback"
+                        className="mob-pill primary"
+                        style={{ textDecoration: 'none', fontSize: 12, padding: '6px 12px' }}
+                      >
+                        Send Feedback
+                      </a>
+                    </div>
+                    <div style={{ fontSize: 12.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <div>
+                        <div style={{ fontWeight: 600 }}>Support</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Mail vigneshvyaasan@proton.me for details</div>
+                      </div>
+                      <a
+                        href="mailto:vigneshvyaasan@proton.me?subject=.BROWSER%20Mobile%20Support"
+                        className="mob-pill"
+                        style={{ textDecoration: 'none', fontSize: 12, padding: '6px 12px' }}
+                      >
+                        Contact Support
+                      </a>
+                    </div>
                   </div>
 
                   <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
