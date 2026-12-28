@@ -2,21 +2,27 @@ package com.retinax.browser.mobile;
 
 import android.app.DownloadManager;
 import android.app.KeyguardManager;
+import android.app.PictureInPictureParams;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Environment;
 import android.provider.Settings;
+import android.util.Rational;
 import android.view.MotionEvent;
 import android.view.WindowManager;
 import androidx.activity.OnBackPressedCallback;
@@ -107,6 +113,11 @@ public class MainActivity extends BridgeActivity {
     private boolean ytAdBlockEnabled = true;
     private boolean trackerBlocking = true;
     private boolean reducePrivacyForSite = false;
+    private boolean backgroundMediaEnabled = true;
+    private boolean pipEnabled = true;
+    private volatile boolean hasPlayingVideo = false;
+    private int lastTopCssPx = 0;
+    private int lastBottomCssPx = 0;
     private boolean privacyLockRequired = false;
     private boolean isAuthenticatingBiometric = false;
     private boolean edgeSwipeBackEnabled = true;
@@ -229,6 +240,13 @@ public class MainActivity extends BridgeActivity {
                 });
             }
         }, "DotPageSel");
+
+        pageWebView.addJavascriptInterface(new Object() {
+            @JavascriptInterface
+            public void onVideoPlayingChanged(boolean playing) {
+                hasPlayingVideo = playing;
+            }
+        }, "DotMediaBridge");
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
@@ -382,15 +400,50 @@ public class MainActivity extends BridgeActivity {
                 "document.addEventListener('contextmenu', (e) => { try { const t=e.target; if(!t) return; if(t.tagName==='IMG' && t.src){ window.DotPageSel && window.DotPageSel.onSelectionChanged('image', t.alt||t.src, t.src); } else { const s=(window.getSelection()||'').toString().trim(); if(!s && t.innerText){ window.DotPageSel && window.DotPageSel.onSelectionChanged('element', t.innerText.trim().slice(0, 300), t.closest('a')?.href||''); } } } catch(e){} }, true); " +
                 "})();";
             pageWebView.evaluateJavascript(selJs, null);
+
+            String mediaJs = "(() => { window.__dotBgMediaEnabled = " + (backgroundMediaEnabled ? "true" : "false") + "; " +
+                "if(window.__dotMediaBound) return; window.__dotMediaBound=true; " +
+                "const sync=()=>{ try { const els=[...document.querySelectorAll('video,audio')]; const playing=els.some(m=>!m.paused && !m.ended && m.readyState>1); window.DotMediaBridge && window.DotMediaBridge.onVideoPlayingChanged(playing); } catch(e){} }; " +
+                "['play','playing','pause','ended'].forEach(ev=>document.addEventListener(ev, ()=>{ sync(); }, true)); " +
+                "document.addEventListener('visibilitychange', (e)=>{ if(!window.__dotBgMediaEnabled) return; if(document.hidden){ const playing=[...document.querySelectorAll('video,audio')].filter(m=>!m.paused && !m.ended); if(playing.length){ e.stopImmediatePropagation(); setTimeout(()=>{ playing.forEach(m=>{ try{ if(m.paused) m.play().catch(()=>{}); }catch(_){} }); }, 120); } } }, true); " +
+                "})();";
+            pageWebView.evaluateJavascript(mediaJs, null);
         } catch (Exception ignored) {
+        }
+    }
+
+    private void requestMediaAudioFocus() {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                AudioFocusRequest req = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build())
+                    .build();
+                am.requestAudioFocus(req);
+            } else {
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
     @Override
     public void onPause() {
         super.onPause();
-        if (privacyLockRequired && !isAuthenticatingBiometric) {
-            if (pageWebView != null) {
+        boolean inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode();
+        if (backgroundMediaEnabled && pageWebView != null) {
+            pageWebView.onResume();
+            pageWebView.resumeTimers();
+            if (hasPlayingVideo) {
+                requestMediaAudioFocus();
+            }
+        }
+        if (privacyLockRequired && !isAuthenticatingBiometric && !inPip) {
+            if (pageWebView != null && !backgroundMediaEnabled) {
                 pageWebView.setVisibility(View.GONE);
             }
             getBridge().getWebView().evaluateJavascript(
@@ -403,8 +456,19 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
+        if (pipEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            pageWebView != null && pageWebView.getVisibility() == View.VISIBLE && hasPlayingVideo) {
+            try {
+                PictureInPictureParams params = new PictureInPictureParams.Builder()
+                    .setAspectRatio(new Rational(16, 9))
+                    .build();
+                enterPictureInPictureMode(params);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
         if (privacyLockRequired && !isAuthenticatingBiometric) {
-            if (pageWebView != null) {
+            if (pageWebView != null && !backgroundMediaEnabled) {
                 pageWebView.setVisibility(View.GONE);
             }
             getBridge().getWebView().evaluateJavascript(
@@ -412,6 +476,39 @@ public class MainActivity extends BridgeActivity {
                 null
             );
         }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        runOnUiThread(() -> {
+            WebView chromeWebView = getBridge().getWebView();
+            if (isInPictureInPictureMode) {
+                if (chromeWebView != null) chromeWebView.setVisibility(View.INVISIBLE);
+                if (pageWebView != null) {
+                    ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) pageWebView.getLayoutParams();
+                    lp.topMargin = 0;
+                    lp.bottomMargin = 0;
+                    pageWebView.setLayoutParams(lp);
+                    pageWebView.setVisibility(View.VISIBLE);
+                }
+            } else {
+                if (chromeWebView != null) chromeWebView.setVisibility(View.VISIBLE);
+                if (pageWebView != null) {
+                    float density = getResources().getDisplayMetrics().density;
+                    ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) pageWebView.getLayoutParams();
+                    lp.topMargin = Math.round(lastTopCssPx * density);
+                    lp.bottomMargin = Math.round(lastBottomCssPx * density);
+                    pageWebView.setLayoutParams(lp);
+                }
+            }
+            if (chromeWebView != null) {
+                chromeWebView.evaluateJavascript(
+                    "window.__onAndroidPiPChanged && window.__onAndroidPiPChanged(" + (isInPictureInPictureMode ? "true" : "false") + ");",
+                    null
+                );
+            }
+        });
     }
 
     @Override
@@ -478,6 +575,8 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void setVisible(boolean visible, int topCssPx, int bottomCssPx) {
+            lastTopCssPx = topCssPx;
+            lastBottomCssPx = bottomCssPx;
             runOnUiThread(() -> {
                 if (pageWebView == null) return;
                 if (!visible) {
@@ -825,6 +924,36 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void setEdgeSwipeBack(boolean enabled) {
             edgeSwipeBackEnabled = enabled;
+        }
+
+        @JavascriptInterface
+        public void setMediaPlaybackOptions(boolean backgroundPlayback, boolean pip) {
+            backgroundMediaEnabled = backgroundPlayback;
+            pipEnabled = pip;
+            runOnUiThread(() -> {
+                if (pageWebView != null) {
+                    pageWebView.evaluateJavascript(
+                        "window.__dotBgMediaEnabled = " + (backgroundPlayback ? "true" : "false") + ";",
+                        null
+                    );
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void enterPictureInPicture() {
+            runOnUiThread(() -> {
+                if (pipEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    pageWebView != null && pageWebView.getVisibility() == View.VISIBLE) {
+                    try {
+                        PictureInPictureParams params = new PictureInPictureParams.Builder()
+                            .setAspectRatio(new Rational(16, 9))
+                            .build();
+                        enterPictureInPictureMode(params);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
         }
 
         @JavascriptInterface

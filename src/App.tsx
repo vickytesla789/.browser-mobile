@@ -82,6 +82,8 @@ interface DotAndroidNativeBridge {
   checkChromiumVersion: () => void;
   getChromiumVersion: () => string;
   setEdgeSwipeBack: (enabled: boolean) => void;
+  setMediaPlaybackOptions: (backgroundPlayback: boolean, pip: boolean) => void;
+  enterPictureInPicture: () => void;
   setPrivacyLockRequired: (required: boolean) => void;
   authenticateBiometric: () => void;
   getDeviceSecurityStatus: () => string;
@@ -203,6 +205,8 @@ function createDefaultState(): MobileAppState {
       youtubeAdBlockEnabled: true,
       trackerBlocking: true,
       playAllAnimations: true,
+      backgroundMediaPlayback: true,
+      pictureInPictureEnabled: true,
       ghostMode: false,
       appLockEnabled: false,
       appLockBiometrics: true,
@@ -1600,6 +1604,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!androidBridge) return;
     androidBridge.setEdgeSwipeBack(state.settings.edgeSwipeBack ?? true);
+    androidBridge.setMediaPlaybackOptions(
+      state.settings.backgroundMediaPlayback ?? true,
+      state.settings.pictureInPictureEnabled ?? true
+    );
     const needsLock = Boolean(
       state.settings.appLockEnabled ||
         activeTab?.isPrivate ||
@@ -1619,6 +1627,8 @@ export const App: React.FC = () => {
   }, [
     androidBridge,
     state.settings.edgeSwipeBack,
+    state.settings.backgroundMediaPlayback,
+    state.settings.pictureInPictureEnabled,
     state.settings.appLockEnabled,
     activeTab?.isPrivate,
     activeTab?.isGhost,
@@ -3115,6 +3125,26 @@ export const App: React.FC = () => {
                         type="checkbox"
                         checked={state.settings.playAllAnimations}
                         onChange={(e) => updateSettings({ playAllAnimations: e.target.checked })}
+                      />
+                    </label>
+                    <label className="mob-setting-row">
+                      <span>Background Video &amp; Audio Playback</span>
+                      <input
+                        type="checkbox"
+                        checked={state.settings.backgroundMediaPlayback ?? true}
+                        onChange={(e) =>
+                          updateSettings({ backgroundMediaPlayback: e.target.checked })
+                        }
+                      />
+                    </label>
+                    <label className="mob-setting-row">
+                      <span>Picture-in-Picture (PiP) Mode</span>
+                      <input
+                        type="checkbox"
+                        checked={state.settings.pictureInPictureEnabled ?? true}
+                        onChange={(e) =>
+                          updateSettings({ pictureInPictureEnabled: e.target.checked })
+                        }
                       />
                     </label>
                     <label className="mob-setting-row">

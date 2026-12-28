@@ -133,6 +133,8 @@ export interface MobileSettings {
   youtubeAdBlockEnabled: boolean;
   trackerBlocking: boolean;
   playAllAnimations: boolean;
+  backgroundMediaPlayback: boolean;
+  pictureInPictureEnabled: boolean;
   ghostMode: boolean;
   appLockEnabled: boolean;
   appLockBiometrics: boolean;
