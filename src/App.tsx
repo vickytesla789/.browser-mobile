@@ -82,6 +82,7 @@ interface DotAndroidNativeBridge {
   checkChromiumVersion: () => void;
   getChromiumVersion: () => string;
   setEdgeSwipeBack: (enabled: boolean) => void;
+  openExternalUrl: (url: string) => void;
   setMediaPlaybackOptions: (backgroundPlayback: boolean, pip: boolean) => void;
   enterPictureInPicture: () => void;
   setPrivacyLockRequired: (required: boolean) => void;
@@ -4493,7 +4494,7 @@ export const App: React.FC = () => {
                   </div>
 
                   <div className="mob-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <div style={{ fontSize: 13.5, fontWeight: 700 }}>About, Feedback &amp; Support</div>
+                    <div style={{ fontSize: 13.5, fontWeight: 700 }}>About, Feedback, Support &amp; Donate</div>
                     <div style={{ fontSize: 12.5, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                       <span style={{ color: 'var(--text-secondary)' }}>Author</span>
                       <span style={{ fontWeight: 600 }}>Vicky (Zetelium)</span>
@@ -4503,26 +4504,54 @@ export const App: React.FC = () => {
                         <div style={{ fontWeight: 600 }}>Feedback</div>
                         <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>vigneshvyaasan@proton.me</div>
                       </div>
-                      <a
-                        href="mailto:vigneshvyaasan@proton.me?subject=.BROWSER%20Mobile%20Feedback"
+                      <button
+                        type="button"
                         className="mob-pill primary"
-                        style={{ textDecoration: 'none', fontSize: 12, padding: '6px 12px' }}
+                        style={{ fontSize: 12, padding: '6px 12px' }}
+                        onClick={() => {
+                          const mailUrl = 'mailto:vigneshvyaasan@proton.me?subject=.BROWSER%20Mobile%20Feedback';
+                          if (androidBridge) androidBridge.openExternalUrl(mailUrl);
+                          else window.location.href = mailUrl;
+                        }}
                       >
                         Send Feedback
-                      </a>
+                      </button>
                     </div>
                     <div style={{ fontSize: 12.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <div>
                         <div style={{ fontWeight: 600 }}>Support</div>
                         <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Mail vigneshvyaasan@proton.me for details</div>
                       </div>
-                      <a
-                        href="mailto:vigneshvyaasan@proton.me?subject=.BROWSER%20Mobile%20Support"
+                      <button
+                        type="button"
                         className="mob-pill"
-                        style={{ textDecoration: 'none', fontSize: 12, padding: '6px 12px' }}
+                        style={{ fontSize: 12, padding: '6px 12px' }}
+                        onClick={() => {
+                          const mailUrl = 'mailto:vigneshvyaasan@proton.me?subject=.BROWSER%20Mobile%20Support';
+                          if (androidBridge) androidBridge.openExternalUrl(mailUrl);
+                          else window.location.href = mailUrl;
+                        }}
                       >
                         Contact Support
-                      </a>
+                      </button>
+                    </div>
+                    <div style={{ fontSize: 12.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <div>
+                        <div style={{ fontWeight: 600 }}>Donate</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Mail vigneshvyaasan@proton.me to get details</div>
+                      </div>
+                      <button
+                        type="button"
+                        className="mob-pill"
+                        style={{ fontSize: 12, padding: '6px 12px' }}
+                        onClick={() => {
+                          const mailUrl = 'mailto:vigneshvyaasan@proton.me?subject=.BROWSER%20Donation%20Details';
+                          if (androidBridge) androidBridge.openExternalUrl(mailUrl);
+                          else window.location.href = mailUrl;
+                        }}
+                      >
+                        Request Details
+                      </button>
                     </div>
                   </div>
 

@@ -1073,6 +1073,24 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void openExternalUrl(String url) {
+            runOnUiThread(() -> {
+                try {
+                    if (url == null || url.trim().isEmpty()) return;
+                    Intent intent;
+                    if (url.startsWith("mailto:")) {
+                        intent = new Intent(Intent.ACTION_SENDTO, Uri.parse(url));
+                    } else {
+                        intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                    }
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void setMediaPlaybackOptions(boolean backgroundPlayback, boolean pip) {
             backgroundMediaEnabled = backgroundPlayback;
             pipEnabled = pip;
