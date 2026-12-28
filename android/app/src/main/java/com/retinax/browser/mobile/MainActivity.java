@@ -427,9 +427,10 @@ public class MainActivity extends BridgeActivity {
                 "const sync=()=>{ try { const els=[...document.querySelectorAll('video,audio')]; const playing=els.some(m=>!m.paused && !m.ended && m.readyState>0); window.DotMediaBridge && window.DotMediaBridge.onVideoPlayingChanged(playing); } catch(e){} }; " +
                 "['play','playing','pause','ended','loadeddata','timeupdate'].forEach(ev=>document.addEventListener(ev, ()=>{ sync(); }, true)); " +
                 "setInterval(sync, 1200); " +
-                "const keepAlive=(e)=>{ if(!window.__dotBgMediaEnabled) return; const els=[...document.querySelectorAll('video,audio')]; const hadPlaying=els.some(m=>!m.paused && !m.ended); if(hadPlaying){ e.stopImmediatePropagation(); setTimeout(()=>{ els.forEach(m=>{ try{ if(m.paused && !m.ended) m.play().catch(()=>{}); }catch(_){} }); }, 150); } }; " +
+                "const keepAlive=(e)=>{ if(!window.__dotBgMediaEnabled) return; const els=[...document.querySelectorAll('video,audio')]; const playingEls=els.filter(m=>!m.paused && !m.ended); if(playingEls.length){ e.stopImmediatePropagation(); const t=Date.now(); const retry=()=>{ if(!window.__dotBgMediaEnabled) return; playingEls.forEach(m=>{ try{ if(m.paused && !m.ended) m.play().catch(()=>{}); }catch(_){} }); if(Date.now()-t<1600) setTimeout(retry, 200); }; setTimeout(retry, 80); } }; " +
                 "document.addEventListener('visibilitychange', keepAlive, true); " +
                 "document.addEventListener('webkitvisibilitychange', keepAlive, true); " +
+                "window.addEventListener('blur', keepAlive, true); " +
                 "window.addEventListener('pagehide', keepAlive, true); " +
                 "})();";
             pageWebView.evaluateJavascript(mediaJs, null);
@@ -456,26 +457,66 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void startBackgroundMediaService() {
+        try {
+            Intent svc = new Intent(this, MediaPlaybackService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(svc);
+            } else {
+                startService(svc);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void stopBackgroundMediaService() {
+        try {
+            stopService(new Intent(this, MediaPlaybackService.class));
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void keepPageWebViewAlive() {
         if (!backgroundMediaEnabled || pageWebView == null) return;
         pageWebView.onResume();
         pageWebView.resumeTimers();
+        String resumeMediaJs = "(() => { if(!window.__dotBgMediaEnabled) return; document.querySelectorAll('video,audio').forEach(m=>{ try{ if(m.dataset && m.dataset.dotWasPlaying==='1' && m.paused && !m.ended){ m.play().catch(()=>{}); } }catch(e){} }); })();";
+        pageWebView.evaluateJavascript(resumeMediaJs, null);
         pageWebView.postDelayed(() -> {
             if (backgroundMediaEnabled && pageWebView != null) {
                 pageWebView.onResume();
                 pageWebView.resumeTimers();
             }
         }, 160);
+        pageWebView.postDelayed(() -> {
+            if (backgroundMediaEnabled && pageWebView != null) {
+                pageWebView.onResume();
+                pageWebView.resumeTimers();
+            }
+        }, 450);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        stopBackgroundMediaService();
     }
 
     @Override
     public void onPause() {
+        if (backgroundMediaEnabled && pageWebView != null) {
+            pageWebView.evaluateJavascript(
+                "document.querySelectorAll('video,audio').forEach(m=>{ if(m.dataset) m.dataset.dotWasPlaying = (!m.paused && !m.ended) ? '1' : '0'; });",
+                null
+            );
+        }
         super.onPause();
         boolean inPip = inPipMode || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode());
         if (backgroundMediaEnabled) {
             keepPageWebViewAlive();
             if (hasPlayingVideo) {
                 requestMediaAudioFocus();
+                startBackgroundMediaService();
             }
         }
         if (privacyLockRequired && !isAuthenticatingBiometric) {
@@ -501,6 +542,7 @@ public class MainActivity extends BridgeActivity {
             keepPageWebViewAlive();
             if (hasPlayingVideo) {
                 requestMediaAudioFocus();
+                startBackgroundMediaService();
             }
         }
     }
@@ -520,18 +562,18 @@ public class MainActivity extends BridgeActivity {
         boolean hasPage = currentUrl != null && !currentUrl.isEmpty() && !currentUrl.equals("about:blank");
         if (pipEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && pageWebView != null && hasPage && hasPlayingVideo) {
             try {
-                // Clear FLAG_SECURE so PiP window renders video instead of a blank box
+                // Clear FLAG_SECURE & hide chrome BEFORE entering PiP so PiP renders video instead of a white box
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
                 inPipMode = true;
+                WebView chromeWebView = getBridge().getWebView();
+                if (chromeWebView != null) chromeWebView.setVisibility(View.GONE);
+                ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) pageWebView.getLayoutParams();
+                lp.topMargin = 0;
+                lp.bottomMargin = 0;
+                pageWebView.setLayoutParams(lp);
                 pageWebView.setVisibility(View.VISIBLE);
+                pageWebView.bringToFront();
                 keepPageWebViewAlive();
-                // Lock the app chrome behind PiP so returning to full app requires unlock
-                if (privacyLockRequired && !isAuthenticatingBiometric) {
-                    getBridge().getWebView().evaluateJavascript(
-                        "window.__onAndroidAppMinimized && window.__onAndroidAppMinimized();",
-                        null
-                    );
-                }
                 PictureInPictureParams params = new PictureInPictureParams.Builder()
                     .setAspectRatio(new Rational(16, 9))
                     .build();
@@ -542,8 +584,11 @@ public class MainActivity extends BridgeActivity {
             }
         }
         if (privacyLockRequired && !isAuthenticatingBiometric) {
-            if (pageWebView != null && !(backgroundMediaEnabled && hasPlayingVideo)) {
+            if (pageWebView != null && !backgroundMediaEnabled) {
                 pageWebView.setVisibility(View.GONE);
+            } else {
+                WebView chromeWebView = getBridge().getWebView();
+                if (chromeWebView != null) chromeWebView.bringToFront();
             }
             getBridge().getWebView().evaluateJavascript(
                 "window.__onAndroidAppMinimized && window.__onAndroidAppMinimized();",
@@ -560,7 +605,7 @@ public class MainActivity extends BridgeActivity {
             WebView chromeWebView = getBridge().getWebView();
             if (isInPictureInPictureMode) {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                if (chromeWebView != null) chromeWebView.setVisibility(View.INVISIBLE);
+                if (chromeWebView != null) chromeWebView.setVisibility(View.GONE);
                 if (pageWebView != null) {
                     ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) pageWebView.getLayoutParams();
                     lp.topMargin = 0;
@@ -581,9 +626,13 @@ public class MainActivity extends BridgeActivity {
                     lp.topMargin = Math.round(lastTopCssPx * density);
                     lp.bottomMargin = Math.round(lastBottomCssPx * density);
                     pageWebView.setLayoutParams(lp);
-                    if (privacyLockRequired) {
-                        pageWebView.setVisibility(View.INVISIBLE);
-                    }
+                }
+                if (privacyLockRequired && !isAuthenticatingBiometric && chromeWebView != null) {
+                    chromeWebView.bringToFront();
+                    chromeWebView.evaluateJavascript(
+                        "window.__onAndroidAppMinimized && window.__onAndroidAppMinimized();",
+                        null
+                    );
                 }
             }
             if (chromeWebView != null) {
