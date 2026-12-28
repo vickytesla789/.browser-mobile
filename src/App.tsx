@@ -209,7 +209,7 @@ function createDefaultState(): MobileAppState {
       pictureInPictureEnabled: true,
       ghostMode: false,
       appLockEnabled: false,
-      appLockBiometrics: true,
+      appLockBiometrics: false,
       appLockPin: '',
       appLockTimeoutMinutes: 0,
       edgeSwipeBack: true,
@@ -425,6 +425,8 @@ export const App: React.FC = () => {
   const [customLockMinsDraft, setCustomLockMinsDraft] = useState<string>('10');
   const [appPinDraft, setAppPinDraft] = useState('');
   const [appPinSavedMsg, setAppPinSavedMsg] = useState('');
+  const [appPinErrorMsg, setAppPinErrorMsg] = useState('');
+  const appPinInputRef = useRef<HTMLInputElement | null>(null);
   const [updateStatus, setUpdateStatus] = useState<MobileUpdateStatus>({
     phase: 'idle',
     currentVersion: APP_VERSION
@@ -3769,46 +3771,90 @@ export const App: React.FC = () => {
                       <span>Enable Biometrics / PIN to Lock App</span>
                       <input
                         type="checkbox"
-                        checked={state.settings.appLockEnabled}
-                        onChange={(e) => updateSettings({ appLockEnabled: e.target.checked })}
+                        checked={state.settings.appLockEnabled && Boolean(state.settings.appLockPin?.trim() || deviceSecurityStatus.deviceSecure)}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            const hasCredential = Boolean(
+                              state.settings.appLockPin?.trim() || deviceSecurityStatus.deviceSecure
+                            );
+                            if (!hasCredential) {
+                              setAppPinSavedMsg('');
+                              setAppPinErrorMsg('Please set a PIN / Passcode first (mandatory when no device lock is set).');
+                              appPinInputRef.current?.focus();
+                              return;
+                            }
+                          }
+                          setAppPinErrorMsg('');
+                          updateSettings({ appLockEnabled: e.target.checked });
+                        }}
                       />
                     </label>
                     <label className="mob-setting-row">
                       <span>Use Biometrics (Face / Fingerprint)</span>
                       <input
                         type="checkbox"
-                        checked={state.settings.appLockBiometrics}
-                        onChange={(e) =>
+                        checked={state.settings.appLockBiometrics && Boolean(state.settings.appLockPin?.trim() || deviceSecurityStatus.deviceSecure)}
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            const hasCredential = Boolean(
+                              state.settings.appLockPin?.trim() || deviceSecurityStatus.deviceSecure
+                            );
+                            if (!hasCredential) {
+                              setAppPinSavedMsg('');
+                              setAppPinErrorMsg('Please set a PIN / Passcode first (no device biometrics/lock detected).');
+                              appPinInputRef.current?.focus();
+                              return;
+                            }
+                          }
+                          setAppPinErrorMsg('');
                           updateSettings({
                             appLockBiometrics: e.target.checked,
                             ...(e.target.checked ? { appLockEnabled: true } : {})
-                          })
-                        }
+                          });
+                        }}
                       />
                     </label>
                     <div style={{ display: 'flex', gap: 8 }}>
                       <input
+                        ref={appPinInputRef}
                         type="password"
-                        placeholder={state.settings.appLockPin ? 'Change PIN / Passcode' : 'Set PIN / Passcode'}
+                        placeholder={state.settings.appLockPin ? 'Change PIN / Passcode' : 'Set PIN / Passcode (Required)'}
                         value={appPinDraft}
-                        onChange={(e) => setAppPinDraft(e.target.value)}
+                        onChange={(e) => {
+                          setAppPinDraft(e.target.value);
+                          if (appPinErrorMsg) setAppPinErrorMsg('');
+                        }}
                         className="mob-url-form"
-                        style={{ color: 'var(--text-primary)' }}
+                        style={{
+                          color: 'var(--text-primary)',
+                          border: appPinErrorMsg ? '1px solid var(--danger)' : undefined
+                        }}
                       />
                       <button
                         type="button"
                         className="mob-pill primary"
                         onClick={() => {
-                          if (!appPinDraft.trim()) return;
+                          if (!appPinDraft.trim()) {
+                            setAppPinSavedMsg('');
+                            setAppPinErrorMsg('Please enter a PIN / Passcode to save.');
+                            appPinInputRef.current?.focus();
+                            return;
+                          }
+                          setAppPinErrorMsg('');
                           updateSettings({ appLockPin: appPinDraft.trim() });
                           setAppPinDraft('');
-                          setAppPinSavedMsg('Passcode saved.');
-                          setTimeout(() => setAppPinSavedMsg(''), 2000);
+                          setAppPinSavedMsg('Passcode saved. You can now enable App Lock.');
+                          setTimeout(() => setAppPinSavedMsg(''), 2500);
                         }}
                       >
                         Save
                       </button>
                     </div>
+                    {appPinErrorMsg && (
+                      <div style={{ fontSize: 12, color: 'var(--danger)', fontWeight: 600 }}>
+                        {appPinErrorMsg}
+                      </div>
+                    )}
                     {appPinSavedMsg && (
                       <div style={{ fontSize: 12, color: 'var(--shield-green)', fontWeight: 600 }}>
                         {appPinSavedMsg}
