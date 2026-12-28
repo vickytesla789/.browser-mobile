@@ -136,8 +136,17 @@ public class MainActivity extends BridgeActivity {
         WebView chromeWebView = getBridge().getWebView();
         chromeWebView.addJavascriptInterface(new DotNativeBridge(), "DotAndroidBridge");
 
-        pageWebView = new WebView(this);
-        pageWebView.setBackgroundColor(Color.WHITE);
+        pageWebView = new WebView(this) {
+            @Override
+            protected void onWindowVisibilityChanged(int visibility) {
+                if (visibility != View.VISIBLE && backgroundMediaEnabled && (hasPlayingVideo || inPipMode)) {
+                    super.onWindowVisibilityChanged(View.VISIBLE);
+                    return;
+                }
+                super.onWindowVisibilityChanged(visibility);
+            }
+        };
+        pageWebView.setBackgroundColor(Color.BLACK);
         pageWebView.setVisibility(View.GONE);
 
         WebSettings ws = pageWebView.getSettings();
@@ -494,6 +503,11 @@ public class MainActivity extends BridgeActivity {
         boolean hasPage = currentUrl != null && !currentUrl.isEmpty() && !currentUrl.equals("about:blank");
         if (pipEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && pageWebView != null && hasPage && hasPlayingVideo) {
             try {
+                // Clear FLAG_SECURE so PiP window renders video instead of a blank box
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                inPipMode = true;
+                pageWebView.setVisibility(View.VISIBLE);
+                keepPageWebViewAlive();
                 // Lock the app chrome behind PiP so returning to full app requires unlock
                 if (privacyLockRequired && !isAuthenticatingBiometric) {
                     getBridge().getWebView().evaluateJavascript(
@@ -507,6 +521,7 @@ public class MainActivity extends BridgeActivity {
                 enterPictureInPictureMode(params);
                 return;
             } catch (Throwable ignored) {
+                inPipMode = false;
             }
         }
         if (privacyLockRequired && !isAuthenticatingBiometric) {
@@ -527,6 +542,7 @@ public class MainActivity extends BridgeActivity {
         runOnUiThread(() -> {
             WebView chromeWebView = getBridge().getWebView();
             if (isInPictureInPictureMode) {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
                 if (chromeWebView != null) chromeWebView.setVisibility(View.INVISIBLE);
                 if (pageWebView != null) {
                     ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) pageWebView.getLayoutParams();
@@ -534,9 +550,13 @@ public class MainActivity extends BridgeActivity {
                     lp.bottomMargin = 0;
                     pageWebView.setLayoutParams(lp);
                     pageWebView.setVisibility(View.VISIBLE);
+                    pageWebView.bringToFront();
                     keepPageWebViewAlive();
                 }
             } else {
+                if (privacyLockRequired) {
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                }
                 if (chromeWebView != null) chromeWebView.setVisibility(View.VISIBLE);
                 if (pageWebView != null) {
                     float density = getResources().getDisplayMetrics().density;
